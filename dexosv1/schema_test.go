@@ -226,6 +226,7 @@ var fixtureSchemas = []struct {
 	{"orders.json", "/v1/account/orders", "200", ""},
 	{"fills_p1.json", "/v1/account/fills", "200", ""},
 	{"fills_p2.json", "/v1/account/fills", "200", ""},
+	{"fills_forced.json", "/v1/account/fills", "200", ""},
 	{"ledger.json", "/v1/account/ledger", "200", ""},
 	{"nonce.json", "/v1/account/nonce", "200", ""},
 	{"nonce_agent.json", "/v1/account/nonce", "200", ""},
