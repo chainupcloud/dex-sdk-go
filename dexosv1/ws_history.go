@@ -94,11 +94,26 @@ type histSync struct {
 
 	fetch  func(ctx context.Context, after, epoch, upper string) ([]histItem, error)
 	decode func(f *wsFrame) ([]histItem, error)
+
+	matched bool
+	seen    map[cpos]struct{}
+	top     cpos
 }
 
 func (st *Stream) histEmit(sub *Subscription, it histItem) {
 	h := sub.hist
 	if !h.last.less(it.pos) {
+		return
+	}
+	if h.matched {
+		if _, dup := h.seen[it.pos]; dup {
+			return
+		}
+		h.seen[it.pos] = struct{}{}
+		if h.top.less(it.pos) {
+			h.top = it.pos
+		}
+		st.deliverData(sub, it.emit)
 		return
 	}
 	h.last, h.queued = it.pos, it.id
@@ -115,12 +130,45 @@ func (h *histSync) reset() {
 	h.streaming, h.buf, h.lagging = false, nil, false
 }
 
+const matchedSettleEvery = 1024
+
+func (st *Stream) histSettle(sub *Subscription, upper cpos) {
+	h := sub.hist
+	if !h.last.less(upper) {
+		return
+	}
+	h.last, h.queued = upper, upper.String()
+	for p := range h.seen {
+		if !upper.less(p) {
+			delete(h.seen, p)
+		}
+	}
+	id := h.queued
+	st.deliverData(sub, func() {
+		h.mu.Lock()
+		h.lastID = id
+		h.mu.Unlock()
+	})
+}
+
 // SubscribeFills 账户成交(`fills`):从 from 起逐条交付,不缺不重。from 用 [Client.HistoryHead] 或上次的
 // [Subscription.Cursor];纪元与当前不符时订阅失败([ErrEpochChanged])。
 func (st *Stream) SubscribeFills(ref AccountRef, from HistoryCursor, fn func(Fill)) (*Subscription, error) {
+	return st.subscribeFills(ref, from, fn, false)
+}
+
+func (st *Stream) SubscribeMatchedFills(ref AccountRef, from HistoryCursor, fn func(Fill)) (*Subscription, error) {
+	return st.subscribeFills(ref, from, fn, true)
+}
+
+func (st *Stream) subscribeFills(ref AccountRef, from HistoryCursor, fn func(Fill), matched bool) (*Subscription, error) {
 	sub, h, err := st.histSub("fills", ref, from)
 	if err != nil {
 		return nil, err
+	}
+	if matched {
+		sub.params["stage"] = "matched"
+		h.matched, h.seen = true, map[cpos]struct{}{}
 	}
 	item := func(f Fill) (histItem, error) {
 		p, err := parseCursor(f.ID)
@@ -339,6 +387,7 @@ func (st *Stream) histFrame(sub *Subscription, f *wsFrame) error {
 		for _, it := range items {
 			st.histEmit(sub, it)
 		}
+		st.histKick(sub)
 		return nil
 	}
 	h.buf = append(h.buf, items...)
@@ -369,6 +418,8 @@ func (st *Stream) histKick(sub *Subscription) {
 		target = h.lagTo
 	case len(h.buf) > 0:
 		target = h.buf[0].pos
+	case h.matched && len(h.seen) >= st.settleEvery:
+		target = h.top
 	default:
 		return
 	}
@@ -435,6 +486,9 @@ func (st *Stream) histDone(sub *Subscription, upper cpos, items []histItem, err 
 	}
 	if !h.hasCovered || h.covered.less(upper) {
 		h.covered, h.hasCovered = upper, true
+	}
+	if h.matched {
+		st.histSettle(sub, upper)
 	}
 	if h.lagging && !h.covered.less(h.lagTo) {
 		h.lagging, h.streaming = false, true

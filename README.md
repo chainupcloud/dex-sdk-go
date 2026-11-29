@@ -303,6 +303,8 @@ go st.Run(ctx)
 
 Each subscription has a readiness signal: while `Syncing`, local state cannot be trusted and market making should pause the affected market; after `Live`, applying updates in order keeps you consistent with the server; `Failed` is terminal (subscription rejected, ledger epoch changed). On failure it never silently falls back to polling; every cause is reported through `OnState`. Gaps in fills and fund flows caused by a disconnect are backfilled by the SDK through REST using the cursor.
 
+`st.SubscribeMatchedFills(ref, cursor, fn)` subscribes to fills at the matched stage (`stage: matched`): a fill is pushed when it is matched instead of after the fold, and matched fills are final (price, size, fee and id are the same at the fold). Frames are not in position order (liquidations and other fold-only fills arrive after later matched ones), so each fill id is delivered once rather than in order, and the subscription's cursor only advances to positions REST history has covered. dex-os does not allow one account's fills at both stages on one connection: subscribe the other stage on a second `Stream`.
+
 ---
 
 ## Units
