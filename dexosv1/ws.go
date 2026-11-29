@@ -153,6 +153,8 @@ type Stream struct {
 	// 之后才确认的流水订阅也要补拉到它。
 	floor    cpos
 	hasFloor bool
+
+	settleEvery int
 }
 
 // NewStream 建一个 WS 客户端。Client 用来补拉成交 / 流水;Catalog 用来把价量换成 tick / lot。
@@ -200,6 +202,8 @@ func NewStream(c *Client, cat *Catalog, opt StreamOptions) (*Stream, error) {
 		quit:   make(chan struct{}),
 		priv:   make(chan delivery, opt.PrivateQueue),
 		latest: newLatestQueue(),
+
+		settleEvery: matchedSettleEvery,
 	}
 	st.cat.Store(cat)
 	return st, nil
@@ -890,12 +894,16 @@ func (st *Stream) onLagged(f *wsFrame) error {
 		Epoch   string `json:"epoch"`
 		Upper   string `json:"upper"`
 		Reason  string `json:"reason"`
+		Stage   string `json:"stage"`
 	}
 	if err := json.Unmarshal(f.Data, &d); err != nil {
 		return fmt.Errorf("dexosv1: lagged 帧解析失败: %w", err)
 	}
 	if d.Epoch != "" && st.epoch != "" && d.Epoch != st.epoch {
 		st.epochChanged(d.Epoch)
+	}
+	if d.Stage == "matched" {
+		return nil
 	}
 	upper, err := parseCursor(d.Upper)
 	if err != nil {
