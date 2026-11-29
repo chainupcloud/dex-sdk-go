@@ -796,6 +796,9 @@ var specDeviations = map[string][]string{
 	// `GET /v1/builder` 的目录行:dex-os#321 的实现带 `signingMarketId`(api_e2e test_v1_builder 断言了它),
 	// 规格的 BuilderView.catalog.markets[] 只加了 `kind`(TestDecodedFieldsExistInPinnedSpec 按这张表放行)。
 	"BuilderView.catalog.markets[]": {"signingMarketId"},
+	// 成交的 `source`(order | liquidation | adl | settlement)由 dex-os 109fd003a「gateway fill history carries system
+	// closes」加进 Fill 规格,钉住的副本早于它;整份同步副本会牵动写接口的规格对照,另做。
+	"Fill": {"source"},
 }
 
 // specGapVaultMarkets 金库改配置的 `markets[]`:本包发市场号(名称不带类型,合约与现货同名时按名称定位不了,

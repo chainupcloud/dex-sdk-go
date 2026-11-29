@@ -147,6 +147,9 @@ type Fill struct {
 	FeeToken string
 	// TS 成交所在区块的时间(毫秒);nil = 服务端不知道,不是 1970 年。
 	TS *int64
+	// Source 这笔成交从哪来:"order"(本账户的订单成交)| "liquidation"(盘口强平或保险接管)| "adl"(自动减仓,
+	// 没有订单号)| "settlement"(停牌结算,没有订单号);空 = 服务端没给。原样透传,不替调用方补成 "order"。
+	Source string
 }
 
 type wireFill struct {
@@ -162,6 +165,7 @@ type wireFill struct {
 	Fee      string  `json:"fee"`
 	FeeToken string  `json:"feeToken"`
 	TS       *int64  `json:"ts"`
+	Source   string  `json:"source"`
 }
 
 // FillHistory 一轮补拉的结果。「没有更多」只表示到 Upper 为止;Truncated = 被 Limit 截断,没补齐到 Upper。
@@ -201,19 +205,19 @@ func (w wireFill) fill(cat *Catalog) (Fill, error) {
 		return Fill{}, err
 	}
 	f := Fill{ID: w.ID, Seq: w.Seq, Symbol: w.Symbol, Kind: m.Kind, SigningMarketID: m.SigningMarketID, Side: w.Side, Role: w.Role,
-		Fee: w.Fee, FeeToken: w.FeeToken, TS: w.TS}
+		Fee: w.Fee, FeeToken: w.FeeToken, TS: w.TS, Source: w.Source}
 	if w.OrderID != nil {
 		oid, err := strconv.ParseUint(*w.OrderID, 10, 64)
 		if err != nil {
-			return Fill{}, fmt.Errorf("dexosv1: 成交 %s orderId %q: %w", w.ID, *w.OrderID, err)
+			return Fill{}, fmt.Errorf("dexosv1: 成交 %s(source %q)orderId %q: %w", w.ID, w.Source, *w.OrderID, err)
 		}
 		f.OrderID = &oid
 	}
 	if f.Price, err = m.Scale.Ticks(w.Price); err != nil {
-		return Fill{}, fmt.Errorf("dexosv1: 成交 %s price: %w", w.ID, err)
+		return Fill{}, fmt.Errorf("dexosv1: 成交 %s(source %q)price: %w", w.ID, w.Source, err)
 	}
 	if f.Lots, err = m.Scale.Lots(w.Size); err != nil {
-		return Fill{}, fmt.Errorf("dexosv1: 成交 %s size: %w", w.ID, err)
+		return Fill{}, fmt.Errorf("dexosv1: 成交 %s(source %q)size: %w", w.ID, w.Source, err)
 	}
 	return f, nil
 }
