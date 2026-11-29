@@ -477,6 +477,31 @@ func TestAccountReads(t *testing.T) {
 	}
 }
 
+func TestAccountKeepsTheRawBody(t *testing.T) {
+	f, c := newFake(t)
+	body := strings.Replace(string(fixture(t, "account.json")), `"epoch":"k1-1",`, `"epoch":"k1-1","notYetModeled":{"n":1},`, 1)
+	if body == string(fixture(t, "account.json")) {
+		t.Fatal("fixture 里没有 epoch")
+	}
+	f.routes["/v1/account"] = func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }
+	a, err := c.Account(context.Background(), AccountRef{Address: mustAddr(t, testAddr)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rawField(t, a.Raw, "notYetModeled"); got != `{"n":1}` {
+		t.Fatalf("账户汇总的原始应答没有保留未建模的字段: %s", got)
+	}
+}
+
+func rawField(t *testing.T, raw json.RawMessage, key string) string {
+	t.Helper()
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("原始应答不是 JSON 对象: %v", err)
+	}
+	return string(m[key])
+}
+
 // 按市场读实收费率:带上 symbol,应答只能有这一个市场。
 func TestAccountFeesIn(t *testing.T) {
 	f, c := newFake(t)

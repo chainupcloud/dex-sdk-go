@@ -2,6 +2,7 @@ package dexosv1
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 )
@@ -145,7 +146,7 @@ func (st *Stream) SubscribeAccount(ref AccountRef, fn func(*Account)) (*Subscrip
 			return fmt.Errorf("dexosv1: WS account 帧 缺 epoch / asOfSeq: %s", f.Data)
 		}
 		a := &w.Account
-		a.Epoch, a.AsOfSeq = *w.Epoch, *w.AsOfSeq
+		a.Epoch, a.AsOfSeq, a.Raw = *w.Epoch, *w.AsOfSeq, slices.Clone(f.Data)
 		if w.Subaccount != nil {
 			a.Subaccount = *w.Subaccount
 		}
