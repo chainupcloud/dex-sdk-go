@@ -506,7 +506,7 @@ func TestStreamSnapshotChannels(t *testing.T) {
 	conn.push(t, "book", jsonObj(t, fixture(t, "book.json"), map[string]any{"depth": 5}), 231461888, "", true)
 	conn.push(t, "bbo", map[string]any{"symbol": "ETH-USD", "bid": []string{"2492.6", "3"}, "ask": nil, "ts": 1}, 231461888, "", true)
 	conn.push(t, "prices", jsonObj(t, fixture(t, "prices.json"), nil), 231461888, "", true)
-	conn.push(t, "account", jsonObj(t, fixture(t, "account.json"), nil), 231461888, testEpoch, true)
+	conn.push(t, "account", jsonObj(t, fixture(t, "account.json"), map[string]any{"notYetModeled": []any{"kept"}}), 231461888, testEpoch, true)
 	conn.push(t, "positions", jsonObj(t, fixture(t, "positions.json"), nil), 231461888, testEpoch, true)
 	for _, s := range []*Subscription{bs, bb, ps, as, pos} {
 		h.waitState(s, StateLive)
@@ -520,7 +520,7 @@ func TestStreamSnapshotChannels(t *testing.T) {
 	if p := recv(t, prices); len(p.Prices) != 2 || p.Prices[1].Last != 24930 {
 		t.Fatalf("prices 换算不对: %+v", p)
 	}
-	if a := recv(t, accounts); a.Epoch != testEpoch || a.AsOfSeq != 231461888 {
+	if a := recv(t, accounts); a.Epoch != testEpoch || a.AsOfSeq != 231461888 || rawField(t, a.Raw, "notYetModeled") != `["kept"]` {
 		t.Fatalf("account 不对: %+v", a)
 	}
 	if p := recv(t, positions); len(p) != 1 || p[0].Symbol != "BTC-USD" || p[0].Lots != 184 {

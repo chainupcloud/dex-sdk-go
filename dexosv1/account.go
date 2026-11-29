@@ -48,6 +48,8 @@ type Account struct {
 	TS    int64  `json:"ts"`
 	// Vault 以金库身份读([VaultAccount])时的金库号;此时服务端不给 Address / Subaccount。
 	Vault *uint16 `json:"vault"`
+
+	Raw json.RawMessage `json:"-"`
 }
 
 // Balance 一种 token 的余额(十进制,token 单位)。
@@ -167,6 +169,7 @@ func decodeAccount(raw json.RawMessage, where string) (*Account, error) {
 	if err := json.Unmarshal(raw, &head); err != nil || head.Epoch == nil || *head.Epoch == "" || head.AsOfSeq == nil {
 		return nil, fmt.Errorf("dexosv1: %s 缺 epoch / asOfSeq: %s", where, raw)
 	}
+	a.Raw = raw
 	return &a, nil
 }
 
