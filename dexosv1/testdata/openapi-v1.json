@@ -4635,6 +4635,26 @@
             ],
             "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
             "description": "Σ price × size of the trades in the rolling 24h window, in quote units. null when unknown (24h statistics unavailable, or the window only holds migrated candles without per-trade ticks)"
+          },
+          "oraclePriceAtMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Observation time (Unix ms) of the oracle price now in effect; null for spot and before the first oracle price"
+          },
+          "oracleStaleMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Oracle staleness limit (ms): once certified time passes `oraclePriceAtMs + oracleStaleMs`, orders other than reduce-only fail with `MarketOracleStale` until a new oracle round. Null if age never stales the market"
+          },
+          "oracleStale": {
+            "type": "boolean",
+            "description": "Whether the market is oracle-stale now; always false for spot"
           }
         }
       },
@@ -11003,6 +11023,14 @@
                       "format": "int64",
                       "description": "Unix time in milliseconds"
                     },
+                    "certifiedTimeMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "int64",
+                      "description": "Certified ledger time (Unix ms) of the state the rows come from: the clock `oracleStaleMs` is measured against. Null before the ledger has certified time"
+                    },
                     "window24h": {
                       "type": [
                         "object",
@@ -13444,8 +13472,10 @@
     ],
     "channels": {
       "prices": {
-        "params": [],
-        "data": "`{prices:[Price], ts, window24h}` (same body as `GET /v1/prices`, including the 24h fields)"
+        "params": [
+          "delta?"
+        ],
+        "data": "Body of `GET /v1/prices`. `delta:true`: after the snapshot, only changed rows (replace by `kind` + `symbol`); a new market set resends the snapshot. One mode per connection. `certifiedTimeMs` alone sends no frame"
       },
       "book": {
         "params": [

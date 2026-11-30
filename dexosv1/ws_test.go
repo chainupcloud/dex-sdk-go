@@ -517,7 +517,8 @@ func TestStreamSnapshotChannels(t *testing.T) {
 	if b := recv(t, bbos); b.Bid == nil || *b.Bid != (Level{Price: 24926, Lots: 300}) || b.Ask != nil {
 		t.Fatalf("bbo 换算不对: %+v", b)
 	}
-	if p := recv(t, prices); len(p.Prices) != 2 || p.Prices[1].Last != 24930 {
+	if p := recv(t, prices); len(p.Prices) != 2 || p.Prices[1].Last != 24930 || p.CertifiedTimeMs != 1791884405000 ||
+		p.Prices[0].OraclePriceAtMs == nil || *p.Prices[0].OraclePriceAtMs != 1791884404200 || !p.Prices[1].OracleStale {
 		t.Fatalf("prices 换算不对: %+v", p)
 	}
 	if a := recv(t, accounts); a.Epoch != testEpoch || a.AsOfSeq != 231461888 || rawField(t, a.Raw, "notYetModeled") != `["kept"]` {

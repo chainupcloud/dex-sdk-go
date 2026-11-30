@@ -1,3 +1,4 @@
+- `openapi-v1.json` 最近一次只做了定点同步：从 chainupcloud/dex-os `feat/oracle-age-push`（`d0996b7ee`）只搬了 `/v1/prices` 与 WS `prices` 的喂价时钟字段（`Price` 的 `oraclePriceAtMs` / `oracleStaleMs` / `oracleStale`，响应的 `certifiedTimeMs`，`x-websocket` 的 `prices` 说明）；规格其余部分与上游的差异这次没有带，整份同步另做。样例 `prices.json` 按同一含义补了这几个字段。
 - `openapi-v1.json`：dex-os 开放 API v1 规格的逐字节副本，取自 chainupcloud/dex-os #625（`feat/batch-replace3-main` @ `b9d88880d`，BatchReplace3）与 #667（`feat/pipeline-wait-results-main` @ `15d6c2d95`，按日志位置取执行结果）合并后的 `web/openapi-v1.json`，两者都尚未合入 main。
   本次同步带来 `GET /v1/results`；样例 `results.json` 的逐项结果取自 `w_replace3.json`。
 - 再前一次取自 `b9d88880d3f68de24a3c6eeafcd3be04108e0895`（#625 BatchReplace3 main 版实施分支，尚未合入 main）。
