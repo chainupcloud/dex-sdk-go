@@ -583,6 +583,12 @@ type Price struct {
 	// Volume24h 基础币成交量;QuoteVolume24h 计价币成交额(十进制)。
 	Volume24h      *uint64
 	QuoteVolume24h *string
+	// OraclePriceAtMs 生效喂价的观测时刻(Unix 毫秒);OracleStaleMs 该市场的喂价过期阈值(毫秒)。认证时间
+	// 越过 OraclePriceAtMs + OracleStaleMs 的那次推进起,除只减仓外的单以 MarketOracleStale 拒绝,直到新一轮喂价生效。
+	// nil = 现货 / 还没有喂价 / 不会按年龄过期。OracleStale 该市场当前是否已处于喂价过期。
+	OraclePriceAtMs *int64
+	OracleStaleMs   *int64
+	OracleStale     bool
 }
 
 type wirePrice struct {
@@ -604,6 +610,9 @@ type wirePrice struct {
 	Low24h         *string `json:"low24h"`
 	Volume24h      *string `json:"volume24h"`
 	QuoteVolume24h *string `json:"quoteVolume24h"`
+	OraclePriceAt  *int64  `json:"oraclePriceAtMs"`
+	OracleStaleMs  *int64  `json:"oracleStaleMs"`
+	OracleStale    bool    `json:"oracleStale"`
 }
 
 // Window24h 24h 统计覆盖的窗口(毫秒):From 含、按分钟对齐;To 是分析面最近一个区块的时刻。
@@ -616,7 +625,10 @@ type Window24h struct {
 type Prices struct {
 	Prices []Price
 	TS     int64
-	Window *Window24h
+	// CertifiedTimeMs 这些行所在状态的账本认证时间(Unix 毫秒),即判喂价过期用的时钟;0 = 账本还没有认证时间。
+	// 只有它变化时不推帧,两帧之间按本地时钟外推。
+	CertifiedTimeMs int64
+	Window          *Window24h
 	// Uncataloged 是目录外的行的符号(按表中顺序):目录取得之后新上的市场(任一 dex 上架都算),没有换算(不猜精度)。
 	// 要它们的价格就重新取目录;WS 订阅经 [Stream.SetCatalog] 换上新目录。
 	Uncataloged []string
@@ -633,13 +645,17 @@ func (c *Client) Prices(ctx context.Context, cat *Catalog) (*Prices, error) {
 
 // wirePrices `/v1/prices` 的线上形状(REST 响应与 WS `prices` 帧同形)。
 type wirePrices struct {
-	Prices []wirePrice `json:"prices"`
-	TS     int64       `json:"ts"`
-	Window *Window24h  `json:"window24h"`
+	Prices    []wirePrice `json:"prices"`
+	TS        int64       `json:"ts"`
+	Certified *int64      `json:"certifiedTimeMs"`
+	Window    *Window24h  `json:"window24h"`
 }
 
 func (w wirePrices) prices(cat *Catalog) (*Prices, error) {
 	out := &Prices{TS: w.TS, Window: w.Window, Prices: make([]Price, 0, len(w.Prices))}
+	if w.Certified != nil {
+		out.CertifiedTimeMs = *w.Certified
+	}
 	rows := cat.listRows()
 	for _, wp := range w.Prices {
 		m, err := rows.market(wp.Symbol, wp.Kind)
@@ -648,7 +664,8 @@ func (w wirePrices) prices(cat *Catalog) (*Prices, error) {
 			continue
 		}
 		p := Price{Symbol: wp.Symbol, Kind: m.Kind, SigningMarketID: m.SigningMarketID, FundingRate: wp.FundingRate, FundingIndex: wp.FundingIndex, LastFundingMs: wp.LastFundingMs,
-			NextFundingMs: wp.NextFundingMs, Change24h: wp.Change24h, QuoteVolume24h: wp.QuoteVolume24h}
+			NextFundingMs: wp.NextFundingMs, Change24h: wp.Change24h, QuoteVolume24h: wp.QuoteVolume24h,
+			OraclePriceAtMs: wp.OraclePriceAt, OracleStaleMs: wp.OracleStaleMs, OracleStale: wp.OracleStale}
 		if p.Last, err = m.Scale.Ticks(wp.Last); err != nil {
 			return nil, fmt.Errorf("dexosv1: %s last: %w", wp.Symbol, err)
 		}

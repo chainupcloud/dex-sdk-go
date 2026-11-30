@@ -565,6 +565,10 @@ func TestMarketDataReads(t *testing.T) {
 	if *e.BestBid != 24926 || *e.Mark != 24931 || e.Oracle != nil || e.PrevDayPrice != nil || *e.Volume24h != 0 {
 		t.Fatalf("ETH 价格不对: %+v", e)
 	}
+	if ps.CertifiedTimeMs != 1791884405000 || *b.OraclePriceAtMs != 1791884404200 || *b.OracleStaleMs != 10000 || b.OracleStale ||
+		e.OraclePriceAtMs != nil || e.OracleStaleMs != nil || !e.OracleStale {
+		t.Fatalf("喂价时钟不对: certified %d / BTC %+v / ETH %+v", ps.CertifiedTimeMs, b, e)
+	}
 	// 资金费时间表:结算过的有指数与上次 / 下次时刻;还没结算过的时刻为 null
 	if *b.FundingIndex != "-1250" || *b.LastFundingMs != 1791884400012 || *b.NextFundingMs != 1791888000012 ||
 		*e.FundingIndex != "0" || e.LastFundingMs != nil || e.NextFundingMs != nil {
