@@ -87,7 +87,7 @@ func (c *Client) Results(ctx context.Context, at []LogPosition, wait time.Durati
 		parts[i] = strconv.FormatUint(p.Seq, 10) + ":" + strconv.FormatUint(uint64(p.Sub), 10)
 	}
 	q := url.Values{"at": {strings.Join(parts, ",")}, "waitMs": {strconv.FormatInt(wait.Milliseconds(), 10)}}
-	status, header, raw, err := c.roundTrip(ctx, "/v1/results", q, marketRead)
+	status, header, raw, err := c.roundTrip(ctx, "/v1/results", q, marketRead, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -58,7 +58,7 @@ func (c *Client) Request(ctx context.Context, requestID string, q RequestQuery) 
 			v.Set("commandHash", q.CommandHash)
 		}
 	}
-	status, header, raw, err := c.roundTrip(ctx, "/v1/requests/"+requestID, v, accountRead)
+	status, header, raw, err := c.roundTrip(ctx, "/v1/requests/"+requestID, v, accountRead, nil)
 	if err != nil {
 		return nil, err
 	}
