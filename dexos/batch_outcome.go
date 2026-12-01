@@ -16,6 +16,7 @@ var ErrIncompleteBatch = errors.New("dexos: 批次逐项结果缺失或与输入
 // 身份是 (Kind, InputIndex):撤单与下单**各自**从 0 编号,对应调用方传入的两个切片的下标。
 // OrderID 是订单序号的十进制串:下单项 = 进了簿的新单号(被拒的没有),撤单项 = 要撤的那张单。
 // 按引用撤单(BatchReplace3)的项回显 Ref;引用解析成功时 OrderID 是解析出的单号,解析失败的没有。
+// 按客户单号撤单的项回显 ClientOrderID,同样命中时 OrderID 是解析出的单号;带客户单号的下单项也回显 ClientOrderID。
 // Lots 是被接受的下单项实际进簿的手数,取自同号 OrderAccepted.lots,逐项核对通过后由 SDK 填上:
 // 只减仓单按仓位截短、现货单借来的冻结没兜住时缩减(dex-os LEDGER 15),都可能小于请求量;挂单与成交按它记,不按请求量。
 type BatchItem struct {
@@ -32,6 +33,8 @@ type BatchItem struct {
 	CanceledLots *uint64     `json:"canceledLots,omitempty"`
 	Ref          *CommandRef `json:"ref,omitempty"`
 	Lots         *uint64     `json:"lots,omitempty"`
+	// ClientOrderID 下单项带的客户单号,或按客户单号撤单的目标,原样回显。
+	ClientOrderID *string `json:"clientOrderId,omitempty"`
 }
 
 // UnmarshalJSON 坐标、归属与结局缺一即解析失败:缺字段的项不能被零值冒充成「第 0 项 / 账户 0」。
@@ -100,12 +103,31 @@ func deref(s *string) string {
 //
 // 任何一条不成立 → ErrIncompleteBatch(证据不可信,锁会话);全部成立且有被拒项 → *BatchOutcomeError(终局)。
 func checkBatchOutcome(receipt WriteReceipt, account uint32, orders []BatchOrder, cancels []OrderID) error {
-	return checkBatchOutcomeRefs(receipt, account, orders, cancels, nil)
+	return checkBatchOutcomeRefs(receipt, account, orders, cancels, cancelTargets{})
 }
 
-// checkBatchOutcomeRefs 同 checkBatchOutcome,refs 非空时与 cancels 等长,refs[i] 非 nil 的撤单项按引用撤:
-// 回执项必须回显同一个引用,cancels[i] 只提供市场,要撤的单号取回执项解析出的单号(被撤掉的必须有)。
-func checkBatchOutcomeRefs(receipt WriteReceipt, account uint32, orders []BatchOrder, cancels []OrderID, refs []*CommandRef) error {
+// cancelTargets 不按单号撤的撤单项:refs / cids 各自为空或与 cancels 等长,refs[i] 非 nil 的按引用撤,
+// cids[i] 非空的按客户单号撤。
+type cancelTargets struct {
+	refs []*CommandRef
+	cids []string
+}
+
+func (t cancelTargets) at(i uint32) (*CommandRef, string) {
+	var ref *CommandRef
+	var cid string
+	if t.refs != nil {
+		ref = t.refs[i]
+	}
+	if t.cids != nil {
+		cid = t.cids[i]
+	}
+	return ref, cid
+}
+
+// checkBatchOutcomeRefs 同 checkBatchOutcome,按引用或客户单号撤的撤单项:回执项必须回显同一个引用 / 客户单号,
+// cancels[i] 只提供市场,要撤的单号取回执项解析出的单号(被撤掉的必须有)。
+func checkBatchOutcomeRefs(receipt WriteReceipt, account uint32, orders []BatchOrder, cancels []OrderID, targets cancelTargets) error {
 	bad := func(format string, args ...any) error {
 		return fmt.Errorf("%w: "+format, append([]any{ErrIncompleteBatch}, args...)...)
 	}
@@ -143,9 +165,12 @@ func checkBatchOutcomeRefs(receipt WriteReceipt, account uint32, orders []BatchO
 		}
 		slot[it.InputIndex] = it
 		if it.Kind == "cancel" {
-			if err := resolveCancelTarget(it, cancels, refs); err != nil {
+			if err := resolveCancelTarget(it, cancels, targets); err != nil {
 				return err
 			}
+		}
+		if it.Kind == "place" && it.ClientOrderID != nil && *it.ClientOrderID != orders[it.InputIndex].ClientOrderID {
+			return bad("place#%d 回显的客户单号与输入不符", it.InputIndex)
 		}
 		switch {
 		case it.State == "rejected":
@@ -189,31 +214,33 @@ func checkBatchOutcomeRefs(receipt WriteReceipt, account uint32, orders []BatchO
 	return nil
 }
 
-// resolveCancelTarget 核对撤单项的目标:按单号撤的回执单号必须与输入相同;按引用撤的回执必须回显同一引用,
-// 解析出的单号写回 cancels(供事件旁证核对)。
-func resolveCancelTarget(it *BatchItem, cancels []OrderID, refs []*CommandRef) error {
+// resolveCancelTarget 核对撤单项的目标:按单号撤的回执单号必须与输入相同;按引用 / 客户单号撤的回执必须回显同一引用 /
+// 客户单号,解析出的单号写回 cancels(供事件旁证核对)。
+func resolveCancelTarget(it *BatchItem, cancels []OrderID, targets cancelTargets) error {
 	bad := func(format string, args ...any) error {
 		return fmt.Errorf("%w: "+format, append([]any{ErrIncompleteBatch, it.InputIndex}, args...)...)
 	}
-	var ref *CommandRef
-	if refs != nil {
-		ref = refs[it.InputIndex]
-	}
+	ref, cid := targets.at(it.InputIndex)
 	switch {
-	case ref == nil:
+	case ref == nil && cid == "":
 		if it.Ref != nil || it.OrderID == nil || *it.OrderID != strconv.FormatUint(cancels[it.InputIndex].Seq(), 10) {
 			return bad("cancel#%d 的目标单号与输入不符")
 		}
-	case it.Ref == nil || *it.Ref != *ref:
+		return nil
+	case ref != nil && (it.Ref == nil || *it.Ref != *ref):
 		return bad("cancel#%d 回显的引用与输入不符")
+	case cid != "" && (it.Ref != nil || it.ClientOrderID == nil || *it.ClientOrderID != cid):
+		return bad("cancel#%d 回显的客户单号与输入不符")
+	}
+	switch {
 	case it.OrderID != nil:
 		seq, err := strconv.ParseUint(*it.OrderID, 10, 64)
 		if err != nil || seq > 1<<48-1 {
-			return bad("cancel#%d 引用解析出的单号 %q 不合法", *it.OrderID)
+			return bad("cancel#%d 解析出的单号 %q 不合法", *it.OrderID)
 		}
 		cancels[it.InputIndex] = NewOrderID(cancels[it.InputIndex].Market(), seq)
 	case it.State == "canceled":
-		return bad("cancel#%d 按引用撤掉了却没有解析出的单号")
+		return bad("cancel#%d 按引用或客户单号撤掉了却没有解析出的单号")
 	}
 	return nil
 }
@@ -226,11 +253,11 @@ func wholeRejected(err error, receipt *WriteReceipt, account uint32, orders []Ba
 	if !errors.As(err, &re) || receipt == nil || len(receipt.Items) == 0 {
 		return err
 	}
-	return checkWholeRejected(*receipt, re, account, orders, cancels, nil)
+	return checkWholeRejected(*receipt, re, account, orders, cancels, cancelTargets{})
 }
 
-func checkWholeRejected(receipt WriteReceipt, re *RejectedError, account uint32, orders []BatchOrder, cancels []OrderID, refs []*CommandRef) error {
-	err := checkBatchOutcomeRefs(receipt, account, orders, cancels, refs)
+func checkWholeRejected(receipt WriteReceipt, re *RejectedError, account uint32, orders []BatchOrder, cancels []OrderID, targets cancelTargets) error {
+	err := checkBatchOutcomeRefs(receipt, account, orders, cancels, targets)
 	var bo *BatchOutcomeError
 	if errors.As(err, &bo) && len(bo.Rejected) == len(orders)+len(cancels) {
 		bo.Whole = re

@@ -52,6 +52,8 @@ const (
 	tagPairedTradeLeg byte = 0x8C
 	// 撤单、改单目标可按命令位置引用新单的原子换单(dex-os#612)
 	tagBatchReplace3 byte = 0xE4
+	// 新单带客户单号的 BatchReplace3(dex-os 提案 2026-12-01-cancel-by-client-order-id D2);授权按 0xE4 计
+	tagBatchReplace3Cid byte = 0xE5
 )
 
 // Side 买卖方向。取值必须与内核的 put_side 一致。
@@ -101,6 +103,28 @@ type BatchOrder struct {
 	Lots       uint64
 	TIF        TimeInForce
 	ReduceOnly bool
+	// ClientOrderID 客户单号(1–36 个 [A-Za-z0-9._:/-],[ValidClientOrderID])。只有 [EncodeBatchReplace3] 把它编进签名
+	// (有一项带就出 0xE5);其余编码器不编它。空 = 不带。
+	ClientOrderID string `json:",omitempty"`
+}
+
+// MaxClientOrderIDLen 客户单号的最大字节数(dex-os codec 的长度前缀上限)。
+const MaxClientOrderIDLen = 36
+
+// ValidClientOrderID 客户单号合法:1–36 个 [A-Za-z0-9._:/-]。dex-os 对不合法的编码报 NonCanonicalEncoding / BadLength。
+func ValidClientOrderID(s string) bool {
+	if len(s) == 0 || len(s) > MaxClientOrderIDLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			c == '.' || c == '_' || c == ':' || c == '/' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // ── 编码原语(全部小端,与内核 put_* 对齐)──
@@ -251,10 +275,18 @@ type CommandRef struct {
 	Item   uint16 `json:"item"`
 }
 
-// OrderTarget BatchReplace3 的撤单、改单目标:OrderID 与 Ref 恰好给一个。
+// ClientTarget 按客户单号指单:本账户在 Market 上挂着、客户单号为 ClientOrderID 的单。
+// 只能指到 BatchReplace3(0xE5)挂出的单及其改单后的新单;查不到(还没到、已离开、不在这个市场)该项 UnknownOrder。
+type ClientTarget struct {
+	Market        uint16 `json:"market"`
+	ClientOrderID string `json:"clientOrderId"`
+}
+
+// OrderTarget BatchReplace3 的撤单、改单目标:OrderID、Ref、Client 恰好给一个。
 type OrderTarget struct {
 	OrderID *OrderID
 	Ref     *CommandRef
+	Client  *ClientTarget
 }
 
 // BatchModify3 BatchReplace3 的改单项,语义同 [BatchModify],目标可以是引用。
@@ -266,14 +298,28 @@ type BatchModify3 struct {
 	ReduceOnly bool
 }
 
-// EncodeBatchReplace3 规范编码 Command::BatchReplace3(dex-os dev 的 tag 0xE4)。布局同 BatchReplace2,只是每个撤单目标、
-// 改单目标换成 OrderTarget:按单号 u8 0 | OrderId u64,按引用 u8 1 | market u16 | seq u64 | sub u16 | item u16。
-// 字节钉在 TestEncodeBatchReplace3Pinned,与 dex-os `batch_replace3_roundtrips_with_pinned_layout` 同一个字面量。
-// 两个都给或都不给的目标编不出合法命令,调用方先用 [OrderTarget.Valid] 核。
+// EncodeBatchReplace3 规范编码 Command::BatchReplace3(tag 0xE4)与带客户单号的 BatchReplace3Cid(tag 0xE5)。
+// 布局同 BatchReplace2,只是每个撤单目标、改单目标换成 OrderTarget:按单号 u8 0 | OrderId u64,
+// 按引用 u8 1 | market u16 | seq u64 | sub u16 | item u16,按客户单号 u8 2 | market u16 | 长度 u8 | 字节。
+//
+// orders 里至少一项带 ClientOrderID 时 tag 是 0xE5,每条订单后面都跟一个客户单号槽(长度 u8,0 = 不带);
+// 一项都不带时是 0xE4,订单后面没有槽,与此前逐字节相同。JSON 的 kind 两者都是 BatchReplace3。
+// 字节钉在 TestEncodeBatchReplace3Pinned(0xE4)与 TestEncodeBatchReplace3Cid*(0xE5 / 判别字节 2),
+// 与 dex-os crates/core/src/codec.rs 的同名金样同一份字节。
+// 目标不合法(没给 / 给了不止一个 / 客户单号不合法)或新单的客户单号不合法时编不出合法命令,调用方先用
+// [OrderTarget.Valid] 与 [ValidClientOrderID] 核。
 func EncodeBatchReplace3(account uint32, nowMs uint64, cancels []OrderTarget, modifies []BatchModify3, orders []BatchOrder) []byte {
+	cid := false
+	for _, o := range orders {
+		cid = cid || o.ClientOrderID != ""
+	}
 	e := &encoder{}
 	e.u8(codecVersion)
-	e.u8(tagBatchReplace3)
+	if cid {
+		e.u8(tagBatchReplace3Cid)
+	} else {
+		e.u8(tagBatchReplace3)
+	}
 	e.u32(account)
 	e.u64(nowMs)
 	e.u32(uint32(len(cancels)))
@@ -291,14 +337,36 @@ func EncodeBatchReplace3(account uint32, nowMs uint64, cancels []OrderTarget, mo
 	e.u32(uint32(len(orders)))
 	for _, o := range orders {
 		e.order(o)
+		if cid {
+			e.clientOrderID(o.ClientOrderID)
+		}
 	}
 	return e.buf
 }
 
-// Valid 目标恰好给了订单号或引用之一。
-func (t OrderTarget) Valid() bool { return (t.OrderID == nil) != (t.Ref == nil) }
+// Valid 目标恰好给了订单号、引用、客户单号之一,给的客户单号合法。
+func (t OrderTarget) Valid() bool {
+	n := 0
+	for _, set := range []bool{t.OrderID != nil, t.Ref != nil, t.Client != nil} {
+		if set {
+			n++
+		}
+	}
+	return n == 1 && (t.Client == nil || ValidClientOrderID(t.Client.ClientOrderID))
+}
+
+func (e *encoder) clientOrderID(s string) {
+	e.u8(byte(len(s)))
+	e.buf = append(e.buf, s...)
+}
 
 func (e *encoder) target(t OrderTarget) {
+	if t.Client != nil {
+		e.u8(2)
+		e.u16(t.Client.Market)
+		e.clientOrderID(t.Client.ClientOrderID)
+		return
+	}
 	if t.Ref != nil {
 		e.u8(1)
 		e.u16(t.Ref.Market)
