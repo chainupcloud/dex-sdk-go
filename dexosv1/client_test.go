@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1179,5 +1180,40 @@ func TestSecureLedgerAgentsAreGrantsCoveringListedSubaccounts(t *testing.T) {
 	}
 	if !agents[0].covers(1) || agents[0].covers(2) || agents[1].covers(1) {
 		t.Fatal("grant 只覆盖列出的编号,且要可执行")
+	}
+}
+
+// AccountGet:请求头原样附上,和其他账户读一样带 min-seq 并采信回来的位号;返回值是这次读保证覆盖到的位号。
+func TestAccountGetCarriesTheCallerHeadersAndMinSeq(t *testing.T) {
+	f, c := newFake(t)
+	f.routes[networkPath] = serveNetwork("1", strings.Repeat("22", 32))
+	f.routes["/v1/account"] = serve(t, 200, "account.json", "x-dexos-seq", "900")
+	f.routes["/v1/account/extra"] = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("x-dexos-seq", "950")
+		_, _ = w.Write([]byte(`{"value":7}`))
+	}
+	ctx := context.Background()
+	ref := AccountRef{Address: mustAddr(t, testAddr)}
+	var out struct{ Value int }
+	covered, err := c.AccountGet(ctx, "/v1/account/extra", url.Values{"address": {testAddr}}, http.Header{"X-Extra": {"abc"}}, &out)
+	if err != nil || covered != 0 || out.Value != 7 || c.Seq() != 950 {
+		t.Fatalf("没见过位号时不带 min-seq,回来的位号照常采信: covered %d out %+v seq %d %v", covered, out, c.Seq(), err)
+	}
+	if _, err := c.Account(ctx, ref); err != nil {
+		t.Fatal(err)
+	}
+	covered, err = c.AccountGet(ctx, "/v1/account/extra", url.Values{"address": {testAddr}}, http.Header{"X-Extra": {"def"}}, &out)
+	reqs := slices.DeleteFunc(f.requests(), func(r *http.Request) bool { return r.URL.Path != "/v1/account/extra" })
+	last := reqs[len(reqs)-1]
+	if err != nil || covered != 950 || last.Header.Get(minSeqHeader) != "950" || last.Header.Get("X-Extra") != "def" || last.URL.Query().Get("address") != testAddr {
+		t.Fatalf("要带 min-seq 与调用方的请求头: covered %d %q %q %s %v", covered, last.Header.Get(minSeqHeader), last.Header.Get("X-Extra"), last.URL, err)
+	}
+	f.routes["/v1/account/extra"] = func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":"GatewayNotFound","num":0,"message":"no such v1 endpoint"}}`))
+	}
+	var apiErr *Error
+	if _, err := c.AccountGet(ctx, "/v1/account/extra", nil, nil, &out); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != "GatewayNotFound" {
+		t.Fatalf("非 2xx 解析成类型化错误: %v", err)
 	}
 }

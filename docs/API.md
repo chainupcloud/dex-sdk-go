@@ -368,6 +368,7 @@ SDK 的 `Session.ReplaceWithReceipt` / `Client.BatchReplaceWithReceipt` 仍调�
 
 Go SDK **自动维护这条链** —— `Client` 记住见过的最大位号,每个请求自动带上,
 成功响应自动推进(`Client.Seq()` / `Client.ObserveSeq()` 可以跨进程手工传递)。
+`dexosv1` 里没有专门方法、要额外请求头的账户读用 `Client.AccountGet`:同样带这条链,并返回这次读保证覆盖到的位号。
 单成员部署上这两个头没有任何作用,零代价。
 
 ## 集群管理(admin)

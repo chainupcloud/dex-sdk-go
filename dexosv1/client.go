@@ -136,7 +136,19 @@ const (
 
 // get 发一次 GET;2xx 解码进 out,非 2xx 解析成类型化错误。
 func (c *Client) get(ctx context.Context, path string, q url.Values, kind readKind, out any) error {
-	status, header, raw, err := c.roundTrip(ctx, path, q, kind)
+	return c.getWith(ctx, path, q, kind, nil, out)
+}
+
+// AccountGet 发一次账户类 GET:和本包其他账户读一样带 `x-dexos-min-seq` 并采信回来的位号,再附上 header 里的请求头
+// (如签名读凭据);2xx 解码进 out,非 2xx 解析成类型化错误。用于本包没有专门方法的账户读。
+// 返回这次读保证覆盖到的位号:发出前见过的最大位号(没见过为 0),读视图不早于它。
+func (c *Client) AccountGet(ctx context.Context, path string, q url.Values, header http.Header, out any) (uint64, error) {
+	covered := c.seq.Load()
+	return covered, c.getWith(ctx, path, q, accountRead, header, out)
+}
+
+func (c *Client) getWith(ctx context.Context, path string, q url.Values, kind readKind, extra http.Header, out any) error {
+	status, header, raw, err := c.roundTrip(ctx, path, q, kind, extra)
 	if err != nil {
 		return err
 	}
@@ -149,7 +161,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, kind readKi
 	return nil
 }
 
-func (c *Client) roundTrip(ctx context.Context, path string, q url.Values, kind readKind) (int, http.Header, []byte, error) {
+func (c *Client) roundTrip(ctx context.Context, path string, q url.Values, kind readKind, extra http.Header) (int, http.Header, []byte, error) {
 	u := c.BaseURL + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -157,6 +169,11 @@ func (c *Client) roundTrip(ctx context.Context, path string, q url.Values, kind 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return 0, nil, nil, err
+	}
+	for k, vs := range extra {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
 	}
 	if s := c.seq.Load(); s > 0 && kind == accountRead {
 		req.Header.Set(minSeqHeader, strconv.FormatUint(s, 10))
