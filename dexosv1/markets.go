@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -881,3 +882,70 @@ func (c *Client) Candles(ctx context.Context, m *Market, q CandleQuery) ([]Candl
 	}
 	return out, nil
 }
+
+// FundingTick 一次资金费结算(`/v1/markets/{symbol}/funding`,`FundingTickSettled` 的投影)。
+type FundingTick struct {
+	// At 结算所在区块的时间(Unix 毫秒)。
+	At int64
+	// Seq 结算事件在 Raft 日志里的序号。
+	Seq uint64
+	// Rate 这次结算用的费率(十进制,`0.0001` = 0.01%)。
+	Rate string
+	// Index 结算后的累计资金费指数(整数串)。
+	Index string
+}
+
+// FundingQuery 资金费历史查询。StartTime 含、EndTime 不含(毫秒,0 = 不限);Limit 0 = 服务端缺省(100,上限 500)。
+type FundingQuery struct {
+	StartTime int64
+	EndTime   int64
+	Limit     int
+}
+
+type wireFundingTick struct {
+	TS    int64  `json:"ts"`
+	Seq   uint64 `json:"seq"`
+	Rate  string `json:"rate"`
+	Index string `json:"index"`
+}
+
+// FundingHistory 一个永续市场的资金费结算记录,新的在前。现货市场本地报错,不发请求;答的市场对不上或费率不是十进制时报错。
+func (c *Client) FundingHistory(ctx context.Context, m *Market, q FundingQuery) ([]FundingTick, error) {
+	if m.Kind != "" && m.Kind != "perp" {
+		return nil, fmt.Errorf("dexosv1: %s(%s)不是永续,没有资金费", m.Symbol, m.Kind)
+	}
+	if q.Limit < 0 || q.Limit > 500 {
+		return nil, fmt.Errorf("dexosv1: 资金费历史 limit %d 超出 1..500", q.Limit)
+	}
+	v := marketQuery(nil, m, false)
+	if q.StartTime > 0 {
+		v.Set("startTime", strconv.FormatInt(q.StartTime, 10))
+	}
+	if q.EndTime > 0 {
+		v.Set("endTime", strconv.FormatInt(q.EndTime, 10))
+	}
+	if q.Limit > 0 {
+		v.Set("limit", strconv.Itoa(q.Limit))
+	}
+	var w struct {
+		Symbol  string            `json:"symbol"`
+		Kind    string            `json:"kind"`
+		Funding []wireFundingTick `json:"funding"`
+	}
+	if err := c.get(ctx, "/v1/markets/"+url.PathEscape(m.Symbol)+"/funding", v, marketRead, &w); err != nil {
+		return nil, err
+	}
+	if !sameMarketRow(m, w.Symbol, w.Kind) {
+		return nil, fmt.Errorf("dexosv1: 问 %s(%s)的资金费,答的是 %q(%s)", m.Symbol, m.Kind, w.Symbol, w.Kind)
+	}
+	out := make([]FundingTick, 0, len(w.Funding))
+	for _, f := range w.Funding {
+		if !fundingRatePattern.MatchString(f.Rate) {
+			return nil, fmt.Errorf("dexosv1: %s 资金费 %d 费率 %q 不是十进制", m.Symbol, f.TS, f.Rate)
+		}
+		out = append(out, FundingTick{At: f.TS, Seq: f.Seq, Rate: f.Rate, Index: f.Index})
+	}
+	return out, nil
+}
+
+var fundingRatePattern = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)

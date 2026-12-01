@@ -249,6 +249,7 @@ var fixtureSchemas = []struct {
 	{"err429_account.json", "", "", "Error"},
 	{"prices.json", "/v1/prices", "200", ""},
 	{"candles.json", "/v1/markets/{symbol}/candles", "200", ""},
+	{"funding.json", "/v1/markets/{symbol}/funding", "200", ""},
 	{"portfolio.json", "/v1/account/portfolio", "200", ""},
 	{"agent_grants.json", "/v1/agents/{address}", "200", ""},
 	{"my_vaults.json", "/v1/account/vaults", "200", ""},
