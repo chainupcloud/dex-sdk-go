@@ -900,3 +900,88 @@ func (c *Client) Finalize(ctx context.Context, cmd Command) (FinalReceipt, error
 	}
 	return FinalReceipt{}, fmt.Errorf("dexosv1: 账本受理的是同一 actionId 的另一份原件(digest %s)", r.Digest.Hex())
 }
+
+// FinalizeActionID 与 [Client.Finalize] 同一套收口规则,但只凭 actionId 查回执、不带也不核 digest:
+// 给手里只剩 actionId、重建不出原件的命令用(例如签它的代理已经换掉)。manifestHash、validUntilMs 取那份原件签名时的值。
+// actionId 已绑定网络、授权主体、nonce 与整份载荷,查到的回执就是这条命令的;没有绑定的只是有效期。
+// 这条路径只用来下结论,不能拿来重发:重建不出原件时,另签的命令是另一条命令。
+func (c *Client) FinalizeActionID(ctx context.Context, actionID, manifestHash Hash, validUntilMs uint64) (FinalReceipt, error) {
+	t, err := c.SecurityTime(ctx)
+	if err != nil {
+		return FinalReceipt{}, err
+	}
+	if t.ManifestHash != manifestHash {
+		return FinalReceipt{}, fmt.Errorf("%w: 命令签在 %s,账本已是 %s", ErrNetworkChanged, manifestHash.Hex(), t.ManifestHash.Hex())
+	}
+	if t.TimestampMs <= validUntilMs {
+		return FinalReceipt{}, fmt.Errorf("%w: 认证时间 %d 还没过有效期 %d", ErrNotFinal, t.TimestampMs, validUntilMs)
+	}
+	r, err := c.actionReceipt(ctx, actionID, t.HostLogIndex)
+	var behind *ReadViewBehindError
+	if errors.As(err, &behind) {
+		return FinalReceipt{}, fmt.Errorf("%w: %w", ErrNotFinal, err)
+	}
+	if err != nil {
+		return FinalReceipt{}, err
+	}
+	switch r.Status {
+	case CommandUnknown, CommandAuthorizationRejected:
+		return FinalReceipt{Executed: false, Receipt: r}, nil
+	case CommandExecuted:
+		if r.ResultsPending {
+			return FinalReceipt{}, fmt.Errorf("%w: 已执行,业务结果还没落定", ErrNotFinal)
+		}
+		return FinalReceipt{Executed: true, Receipt: r}, nil
+	case CommandAccepted:
+		return FinalReceipt{}, fmt.Errorf("%w: 已受理,还没执行完", ErrNotFinal)
+	}
+	return FinalReceipt{}, fmt.Errorf("dexosv1: actionId %s 的回执状态 %q 下不了结论", actionID.Hex(), r.Status)
+}
+
+func (c *Client) actionReceipt(ctx context.Context, actionID Hash, minSeq uint64) (CommandReceipt, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/v1/requests/"+actionID.Hex(), nil)
+	if err != nil {
+		return CommandReceipt{}, err
+	}
+	req.Header.Set(minSeqHeader, strconv.FormatUint(minSeq, 10))
+	if c.Host != "" {
+		req.Host = c.Host
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return CommandReceipt{}, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return CommandReceipt{}, fmt.Errorf("dexosv1: 回执读取失败: %w", err)
+	}
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusNotFound:
+		r, err := decodeReceipt(raw)
+		if err != nil && resp.StatusCode == http.StatusNotFound && !receiptShaped(raw) {
+			return CommandReceipt{}, &Error{Status: resp.StatusCode, Code: securityErrorCode(raw), Body: string(raw)}
+		}
+		if err != nil {
+			return CommandReceipt{}, fmt.Errorf("dexosv1: 回执解析失败(HTTP %d): %w: %s", resp.StatusCode, err, raw)
+		}
+		if resp.StatusCode == http.StatusNotFound && r.Status != CommandUnknown {
+			return CommandReceipt{}, fmt.Errorf("dexosv1: 404 回执状态是 %q: %s", r.Status, raw)
+		}
+		if v, err := strconv.ParseUint(resp.Header.Get(seqHeader), 10, 64); err == nil {
+			r.ReadSeq = max(r.ReadSeq, v)
+		}
+		if r.ReadSeq < minSeq {
+			return CommandReceipt{}, &ReadViewBehindError{ReadSeq: r.ReadSeq, RequiredSeq: minSeq}
+		}
+		return r, nil
+	case http.StatusPreconditionFailed:
+		var w struct {
+			HostLogIndex decU64 `json:"hostLogIndex"`
+			RequiredSeq  decU64 `json:"requiredSeq"`
+		}
+		_ = json.Unmarshal(raw, &w)
+		return CommandReceipt{}, &ReadViewBehindError{ReadSeq: uint64(w.HostLogIndex), RequiredSeq: uint64(w.RequiredSeq)}
+	}
+	return CommandReceipt{}, &Error{Status: resp.StatusCode, Code: securityErrorCode(raw), Body: string(raw)}
+}
