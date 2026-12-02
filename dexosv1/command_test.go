@@ -432,3 +432,44 @@ func TestFinalizeDecidesOnlyAfterExpiryOnACoveringReadView(t *testing.T) {
 		t.Fatalf("查到执行就按回执收口: %+v %v", got, err)
 	}
 }
+
+func TestFinalizeActionIDDecidesWithoutTheDigestOnlyAfterExpiry(t *testing.T) {
+	manifest := mustHash(t, "0x"+strings.Repeat("0a", 32))
+	id := mustHash(t, "0x"+strings.Repeat("3c", 32))
+	other := mustHash(t, "0x"+strings.Repeat("5e", 32))
+	f, c := newFake(t)
+	now, status, minSeq, query := uint64(4000), 404, "", ""
+	f.routes["/v1/time/certified"] = func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"hostLogIndex":"900","manifestHash":"%s","time":{"timestampMs":"%d"}}`, manifest.Hex(), now)
+	}
+	f.routes["/v1/requests/"+id.Hex()] = func(w http.ResponseWriter, r *http.Request) {
+		minSeq, query = r.Header.Get("x-dexos-min-seq"), r.URL.RawQuery
+		w.WriteHeader(status)
+		switch status {
+		case 404:
+			fmt.Fprintf(w, `{"status":"Unknown","hostLogIndex":"901","digest":null}`)
+		case 200:
+			fmt.Fprintf(w, `{"status":"Executed","hostLogIndex":"901","digest":"%s","position":{"hostLogIndex":"880","commandOrdinal":2},"outcome":"Succeeded","events":[],"items":[]}`, other.Hex())
+		}
+	}
+	if _, err := c.FinalizeActionID(context.Background(), id, manifest, 5000); !errors.Is(err, ErrNotFinal) {
+		t.Fatalf("没过期不能下结论: %v", err)
+	}
+	if _, err := c.FinalizeActionID(context.Background(), id, other, 5000); !errors.Is(err, ErrNetworkChanged) {
+		t.Fatalf("签在别的网络上的命令不能在这本账上下结论: %v", err)
+	}
+	now = 5001
+	got, err := c.FinalizeActionID(context.Background(), id, manifest, 5000)
+	if err != nil || got.Executed || minSeq != "900" || query != "" {
+		t.Fatalf("过期后不带 digest、在覆盖到那一刻的读视图上查不到 = 没执行: %+v %v min-seq %q query %q", got, err, minSeq, query)
+	}
+	status = 200
+	got, err = c.FinalizeActionID(context.Background(), id, manifest, 5000)
+	if err != nil || !got.Executed || got.Receipt.Seq != 880 || got.Receipt.Sub != 2 || got.Receipt.Digest != other || query != "" {
+		t.Fatalf("查到执行就按回执收口，回执里的 digest 不与任何原件比对: %+v %v query %q", got, err, query)
+	}
+	status = 412
+	if _, err := c.FinalizeActionID(context.Background(), id, manifest, 5000); !errors.Is(err, ErrNotFinal) {
+		t.Fatalf("读视图落后还不能下结论: %v", err)
+	}
+}
