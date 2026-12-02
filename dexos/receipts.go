@@ -198,6 +198,21 @@ func (r *RequestReceipt) CheckReplace(req ReplaceRequest) error {
 	if len(req.CancelRefs) != 0 && len(req.CancelRefs) != len(req.Cancels) {
 		return fmt.Errorf("dexos: CancelRefs 有 %d 项,撤单项有 %d 个", len(req.CancelRefs), len(req.Cancels))
 	}
+	if len(req.CancelClientOrderIDs) != 0 && len(req.CancelClientOrderIDs) != len(req.Cancels) {
+		return fmt.Errorf("dexos: CancelClientOrderIDs 有 %d 项,撤单项有 %d 个", len(req.CancelClientOrderIDs), len(req.Cancels))
+	}
+	for i, cid := range req.CancelClientOrderIDs {
+		if cid == "" {
+			continue
+		}
+		if len(req.CancelRefs) != 0 && req.CancelRefs[i] != nil {
+			return fmt.Errorf("dexos: 撤单项 %d 既按引用又按客户单号", i)
+		}
+		if !ValidClientOrderID(cid) {
+			return fmt.Errorf("dexos: 撤单项 %d 的客户单号 %q 不合法", i, cid)
+		}
+	}
+	targets := cancelTargets{refs: req.CancelRefs, cids: req.CancelClientOrderIDs}
 	cancels := make([]OrderID, len(req.Cancels))
 	for i, seq := range req.Cancels {
 		cancels[i] = NewOrderID(req.Market, seq)
@@ -218,9 +233,9 @@ func (r *RequestReceipt) CheckReplace(req ReplaceRequest) error {
 		if r.Sub != nil {
 			re.Sub = *r.Sub
 		}
-		return checkWholeRejected(receipt, re, req.Identity.Account, req.Orders, cancels, req.CancelRefs)
+		return checkWholeRejected(receipt, re, req.Identity.Account, req.Orders, cancels, targets)
 	}
-	return checkBatchOutcomeRefs(receipt, req.Identity.Account, req.Orders, cancels, req.CancelRefs)
+	return checkBatchOutcomeRefs(receipt, req.Identity.Account, req.Orders, cancels, targets)
 }
 
 // RequestID 服务端对这次请求的身份:keccak256(代理地址 ‖ SigningHash)。

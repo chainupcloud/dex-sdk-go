@@ -128,7 +128,8 @@ type OrderRequest struct {
 	Lots       uint64
 	TIF        dexos.TimeInForce
 	ReduceOnly bool
-	// ClientOrderID 可选,`^[A-Za-z0-9._:/-]{1,36}$`,账户内唯一;**不进签名**。
+	// ClientOrderID 可选,`^[A-Za-z0-9._:/-]{1,36}$`,账户内唯一。只有 [ActionWriter.SignReplace3] 把它签进命令(0xE5),
+	// 之后能按它撤改;其余写法**不进签名**,只进网关索引。
 	ClientOrderID string
 }
 
@@ -211,17 +212,7 @@ func (o ModifyRequest) batchModify(m *Market) dexos.BatchModify {
 		ReduceOnly: o.ReduceOnly}
 }
 
-func validCID(s string) bool {
-	if len(s) == 0 || len(s) > 36 {
-		return false
-	}
-	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("._:/-", c)) {
-			return false
-		}
-	}
-	return true
-}
+func validCID(s string) bool { return dexos.ValidClientOrderID(s) }
 
 // post 发一次写请求(恒 `ack=result`:会话要靠结论决定 nonce 前进与否)。
 // 2xx 返回原始响应;非 2xx 解析成类型化错误。

@@ -346,12 +346,66 @@ func (e *CommandRejectedError) Error() string {
 
 // CommandAck POST /v1/commands 的应答。202 只说明已定序,不说明执行了;Duplicate = 同一份原件早已受理,
 // Receipt 是第一次的回执。
+//
+// 下单类命令的 202 还带 Orders:定序并翻译后就分配好的订单号,不等撮合,拿到就能按订单号撤改(dex-os 提案
+// 2026-12-01-cancel-by-client-order-id 第一部分)。网关在等待上限内没拿到时 OrdersPending = true、Orders 为空,
+// 改按 [Client.CommandReceipt] / [Client.AwaitCommand] 取(回执的 Orders)。老网关两项都不给。
 type CommandAck struct {
-	RequestID Hash
-	Seq       uint64
-	Sub       uint16
-	Duplicate bool
-	Receipt   *CommandReceipt
+	RequestID     Hash
+	Seq           uint64
+	Sub           uint16
+	Duplicate     bool
+	Receipt       *CommandReceipt
+	Orders        []OrderAssignment
+	OrdersPending bool
+}
+
+// OrderAssignment 下单类命令里一张新单(改单项是它改出的新单)分配到的订单号。只表示「已分配」,不表示已挂上:
+// 之后被保证金或撮合拒了,按它撤改得 UnknownOrder,不会撤到别的单。挂没挂上、成没成交看撮合回执或推送。
+type OrderAssignment struct {
+	// Item 在命令的改单项与新单里的位置(改单项在前、新单在后,从 0 起;撤单项不编号),与 [CommandRef].Item 同一编号。
+	Item uint16
+	// Market 签名用的市场号(signingMarketId)。
+	Market uint16
+	// OrderID 完整的打包订单号((market << 48) | seq);翻译期就被拒的项为 nil,拒因在 Rejected。
+	OrderID *dexos.OrderID
+	// ClientOrderID 这一项带的客户单号,原样回显;没带为空。
+	ClientOrderID string
+	// Rejected 分配订单号之前就被拒的拒因(如 ZeroPrice)。
+	Rejected string
+}
+
+type wireOrderAssignment struct {
+	Item          *uint16 `json:"item"`
+	Market        *uint16 `json:"market"`
+	OrderID       *decU64 `json:"orderId"`
+	ClientOrderID string  `json:"clientOrderId"`
+	Rejected      string  `json:"rejected"`
+}
+
+func decodeOrderAssignments(w []wireOrderAssignment) ([]OrderAssignment, error) {
+	if w == nil {
+		return nil, nil
+	}
+	out := make([]OrderAssignment, len(w))
+	for i, x := range w {
+		if x.Item == nil || x.Market == nil {
+			return nil, fmt.Errorf("dexosv1: orders[%d] 缺 item / market", i)
+		}
+		if (x.OrderID == nil) == (x.Rejected == "") {
+			return nil, fmt.Errorf("dexosv1: orders[%d] 的 orderId 与 rejected 应恰好给一个", i)
+		}
+		o := OrderAssignment{Item: *x.Item, Market: *x.Market, ClientOrderID: x.ClientOrderID, Rejected: x.Rejected}
+		if x.OrderID != nil {
+			id := dexos.OrderID(*x.OrderID)
+			if id.Market() != o.Market {
+				return nil, fmt.Errorf("dexosv1: orders[%d] 的订单号 %d 不在市场 %d", i, uint64(id), o.Market)
+			}
+			o.OrderID = &id
+		}
+		out[i] = o
+	}
+	return out, nil
 }
 
 // SubmitOption 调整一次 [Client.SubmitCommand]。
@@ -407,9 +461,11 @@ func (c *Client) SubmitCommand(ctx context.Context, cmd Command, opts ...SubmitO
 	switch resp.StatusCode {
 	case http.StatusAccepted:
 		var w struct {
-			RequestID Hash   `json:"requestId"`
-			Seq       decU64 `json:"seq"`
-			Sub       uint16 `json:"sub"`
+			RequestID     Hash                  `json:"requestId"`
+			Seq           decU64                `json:"seq"`
+			Sub           uint16                `json:"sub"`
+			Orders        []wireOrderAssignment `json:"orders"`
+			OrdersPending bool                  `json:"ordersPending"`
 		}
 		if err := json.Unmarshal(raw, &w); err != nil {
 			return CommandAck{}, fmt.Errorf("%w: 202 应答解析失败: %w", ErrCommandOutcomeUnknown, err)
@@ -418,7 +474,15 @@ func (c *Client) SubmitCommand(ctx context.Context, cmd Command, opts ...SubmitO
 			return CommandAck{}, fmt.Errorf("dexosv1: 网关回的 requestId %s 不是本命令的 actionId %s", w.RequestID.Hex(), cmd.ActionID.Hex())
 		}
 		c.ObserveSeq(uint64(w.Seq))
-		return CommandAck{RequestID: w.RequestID, Seq: uint64(w.Seq), Sub: w.Sub}, nil
+		ack := CommandAck{RequestID: w.RequestID, Seq: uint64(w.Seq), Sub: w.Sub, OrdersPending: w.OrdersPending}
+		orders, err := decodeOrderAssignments(w.Orders)
+		if err != nil {
+			// 已定序:订单号读不出来不改变「已受理」,当作没拿到,改按回执取。
+			ack.OrdersPending = true
+		} else {
+			ack.Orders = orders
+		}
+		return ack, nil
 	case http.StatusOK:
 		r, err := decodeReceipt(raw)
 		if err != nil {
@@ -436,7 +500,7 @@ func (c *Client) SubmitCommand(ctx context.Context, cmd Command, opts ...SubmitO
 		if !w.Duplicate {
 			c.ObserveSeq(r.Seq)
 		}
-		return CommandAck{RequestID: cmd.ActionID, Seq: r.Seq, Sub: r.Sub, Duplicate: w.Duplicate, Receipt: &r}, nil
+		return CommandAck{RequestID: cmd.ActionID, Seq: r.Seq, Sub: r.Sub, Duplicate: w.Duplicate, Receipt: &r, Orders: r.Orders}, nil
 	case http.StatusTooManyRequests:
 		err := parseError(resp.StatusCode, resp.Header, raw)
 		var limited *RateLimitedError
@@ -535,7 +599,87 @@ type CommandReceipt struct {
 	StableError      string
 	ErrorCode        int
 	Events           []CommandEvent
-	Items            []json.RawMessage
+	// Items 批量命令的逐项结果原文;[CommandReceipt.DecodeItems] 解析成 [CommandItem]。
+	Items []json.RawMessage
+	// Orders 下单类命令分配到的订单号,同 [CommandAck].Orders;节点翻译回执还在保留窗口内时才有。
+	Orders []OrderAssignment
+}
+
+// CommandItem 批量命令(BatchReplace3 等)一项的结果(dex-os crates/raft-node/src/translator.rs batch_item)。
+// 身份是 (Kind, InputIndex):撤单、改单、下单各自从 0 编号,对应命令里三段的下标。
+type CommandItem struct {
+	InputIndex uint32
+	// Kind place / cancel / modify。
+	Kind      string
+	AccountID uint32
+	Market    uint16
+	RecordSub *uint16
+	// State accepted / canceled / rejected;Reason 是被拒时的 CoreError 名。
+	State  string
+	Reason string
+	// OrderID 下单、改单项是新单的完整订单号;撤单项是要撤的(按引用或客户单号撤时是解析出的)那张单。
+	OrderID *dexos.OrderID
+	// ReplacedOrderID 改单项被改掉的原单。
+	ReplacedOrderID *dexos.OrderID
+	// Ref / ClientOrderID 按引用或客户单号指单的项原样回显;带客户单号的新单也回显 ClientOrderID。
+	Ref           *dexos.CommandRef
+	ClientOrderID string
+	FilledLots    *uint64
+	CanceledLots  *uint64
+	Resting       *bool
+	// AvgPrice 新单在本命令里作为吃单方的成交均价(tick,向下取整);没有即时成交为 nil。
+	AvgPrice *uint64
+}
+
+// DecodeItems 把 Items 解析成 [CommandItem];缺 inputIndex / kind / state 的项报错,不用零值冒充。
+func (r CommandReceipt) DecodeItems() ([]CommandItem, error) {
+	out := make([]CommandItem, 0, len(r.Items))
+	for i, raw := range r.Items {
+		var w struct {
+			InputIndex      *uint32 `json:"inputIndex"`
+			Kind            *string `json:"kind"`
+			AccountID       uint32  `json:"accountId"`
+			Market          uint16  `json:"market"`
+			RecordSub       *uint16 `json:"recordSub"`
+			State           *string `json:"state"`
+			Reason          string  `json:"reason"`
+			OrderID         *decU64 `json:"orderId"`
+			ReplacedOrderID *decU64 `json:"replacedOrderId"`
+			Ref             *struct {
+				Market uint16 `json:"market"`
+				Seq    decU64 `json:"seq"`
+				Sub    uint16 `json:"sub"`
+				Item   uint16 `json:"item"`
+			} `json:"ref"`
+			ClientOrderID string  `json:"clientOrderId"`
+			FilledLots    *uint64 `json:"filledLots"`
+			CanceledLots  *uint64 `json:"canceledLots"`
+			Resting       *bool   `json:"resting"`
+			AvgPrice      *uint64 `json:"avgPrice"`
+		}
+		if err := json.Unmarshal(raw, &w); err != nil {
+			return nil, fmt.Errorf("dexosv1: items[%d]: %w", i, err)
+		}
+		if w.InputIndex == nil || w.Kind == nil || w.State == nil {
+			return nil, fmt.Errorf("dexosv1: items[%d] 缺 inputIndex / kind / state", i)
+		}
+		it := CommandItem{InputIndex: *w.InputIndex, Kind: *w.Kind, AccountID: w.AccountID, Market: w.Market, RecordSub: w.RecordSub,
+			State: *w.State, Reason: w.Reason, ClientOrderID: w.ClientOrderID, FilledLots: w.FilledLots,
+			CanceledLots: w.CanceledLots, Resting: w.Resting, AvgPrice: w.AvgPrice}
+		if w.Ref != nil {
+			it.Ref = &dexos.CommandRef{Market: w.Ref.Market, Seq: uint64(w.Ref.Seq), Sub: w.Ref.Sub, Item: w.Ref.Item}
+		}
+		if w.OrderID != nil {
+			id := dexos.OrderID(*w.OrderID)
+			it.OrderID = &id
+		}
+		if w.ReplacedOrderID != nil {
+			id := dexos.OrderID(*w.ReplacedOrderID)
+			it.ReplacedOrderID = &id
+		}
+		out = append(out, it)
+	}
+	return out, nil
 }
 
 func receiptShaped(raw []byte) bool {
@@ -567,13 +711,16 @@ func decodeReceipt(raw []byte) (CommandReceipt, error) {
 			HostLogIndex   decU64 `json:"hostLogIndex"`
 			CommandOrdinal uint16 `json:"commandOrdinal"`
 		} `json:"position"`
-		Events []CommandEvent    `json:"events"`
-		Items  []json.RawMessage `json:"items"`
+		Events []CommandEvent        `json:"events"`
+		Items  []json.RawMessage     `json:"items"`
+		Orders []wireOrderAssignment `json:"orders"`
 	}
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return CommandReceipt{}, err
 	}
-	r := CommandReceipt{Status: w.Status, Stage: w.Stage, ReadSeq: uint64(w.HostLogIndex), ResultsPending: w.ResultsPending, StableError: w.StableError, ErrorCode: w.ErrorCode, Events: w.Events, Items: w.Items}
+	// orders 是后加的可选字段:读不出来当作没给(Orders 为空),不让整份回执读不出来。
+	orders, _ := decodeOrderAssignments(w.Orders)
+	r := CommandReceipt{Status: w.Status, Stage: w.Stage, ReadSeq: uint64(w.HostLogIndex), ResultsPending: w.ResultsPending, StableError: w.StableError, ErrorCode: w.ErrorCode, Events: w.Events, Items: w.Items, Orders: orders}
 	if w.Digest != nil {
 		r.Digest = *w.Digest
 	}

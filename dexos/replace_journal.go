@@ -18,6 +18,9 @@ type ReplaceRequest struct {
 	// CancelRefs 只用于核对 BatchReplace3 的回执([RequestReceipt.CheckReplace]):为空或与 Cancels 等长,
 	// CancelRefs[i] 非 nil 时第 i 个撤单项按引用撤,Cancels[i] 不用。
 	CancelRefs []*CommandRef `json:",omitempty"`
+	// CancelClientOrderIDs 同样只用于核对 BatchReplace3 的回执:为空或与 Cancels 等长,非空串的第 i 个撤单项
+	// 按客户单号撤(市场取 Market),Cancels[i] 不用。同一项不能既按引用又按客户单号。
+	CancelClientOrderIDs []string `json:",omitempty"`
 }
 
 // ReplaceJournal 在同一 Session nonce 锁内提供发送前/收到结果后的持久化边界。
