@@ -156,18 +156,23 @@ func (st *Stream) SubscribeAccount(ref AccountRef, fn func(*Account)) (*Subscrip
 	return st.add(sub)
 }
 
-// SubscribePositions 持仓(`positions`,与 `GET /v1/account/positions` 同一份体),块边界有变化才推。每帧是全部持仓。
-func (st *Stream) SubscribePositions(ref AccountRef, fn func([]Position)) (*Subscription, error) {
+// SubscribePositions 持仓(`positions`,与 `GET /v1/account/positions` 同一份体),块边界有变化才推。每帧是全部持仓;
+// asOfSeq 是这帧持仓对应的日志位置(帧上的 seq,与 account 帧的 asOfSeq 同义):seq 不大于它的成交都已计入。
+func (st *Stream) SubscribePositions(ref AccountRef, fn func(asOfSeq uint64, ps []Position)) (*Subscription, error) {
 	sub, err := accountSub("positions", ref, true)
 	if err != nil {
 		return nil, err
 	}
 	sub.apply = func(f *wsFrame) error {
+		if f.Seq == nil {
+			return fmt.Errorf("dexosv1: WS positions 帧 缺 seq: %s", f.Data)
+		}
 		ps, err := positionsFrom(st.catalog(), f.body.(*positionsBody).Positions)
 		if err != nil {
 			return err
 		}
-		st.deliverData(sub, func() { fn(ps) })
+		seq := *f.Seq
+		st.deliverData(sub, func() { fn(seq, ps) })
 		return nil
 	}
 	return st.add(sub)

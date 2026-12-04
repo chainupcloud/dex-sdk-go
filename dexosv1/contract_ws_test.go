@@ -119,7 +119,7 @@ func TestContractStream(t *testing.T) {
 	must(st.SubscribeTrades(m, func(tr Trade) { put(trades, tr) }))
 	must(st.SubscribePrices(func(p *Prices) { put(prices, p) }))
 	must(st.SubscribeAccount(mw.Account, func(a *Account) { put(accounts, a) }))
-	must(st.SubscribePositions(mw.Account, func(p []Position) { put(positions, p) }))
+	must(st.SubscribePositions(mw.Account, func(_ uint64, p []Position) { put(positions, p) }))
 	must(st.SubscribeOrders(mw.Account, func(u OrdersUpdate) { put(makerOrders, u) }))
 	must(st.SubscribeOrders(tw.Account, func(u OrdersUpdate) { put(takerOrders, u) }))
 	mf, err := st.SubscribeFills(mw.Account, makerHead, func(f Fill) { put(makerFills, f) })

@@ -483,7 +483,8 @@ func TestStreamSnapshotChannels(t *testing.T) {
 	bb, _ := h.st.SubscribeBBO(eth, func(b BBO) { bbos <- b })
 	ps, _ := h.st.SubscribePrices(func(p *Prices) { prices <- p })
 	as, _ := h.st.SubscribeAccount(h.ref, func(a *Account) { accounts <- a })
-	pos, _ := h.st.SubscribePositions(h.ref, func(p []Position) { positions <- p })
+	positionSeqs := make(chan uint64, 4)
+	pos, _ := h.st.SubscribePositions(h.ref, func(seq uint64, p []Position) { positionSeqs <- seq; positions <- p })
 	h.run()
 
 	conn := h.fw.accept(t)
@@ -526,6 +527,9 @@ func TestStreamSnapshotChannels(t *testing.T) {
 	}
 	if p := recv(t, positions); len(p) != 1 || p[0].Symbol != "BTC-USD" || p[0].Lots != 184 {
 		t.Fatalf("positions 不对: %+v", p)
+	}
+	if seq := recv(t, positionSeqs); seq != 231461888 {
+		t.Fatalf("positions 帧的 seq 要交给回调,得到 %d", seq)
 	}
 
 	// 块边界的整帧(非快照标记)照常回调
@@ -1298,7 +1302,7 @@ func TestStreamAckWithoutSeqIsConnError(t *testing.T) {
 func TestStreamSnapshotErrorResubscribes(t *testing.T) {
 	h := newWSHarness(t, nil)
 	positions := make(chan []Position, 4)
-	ps, _ := h.st.SubscribePositions(h.ref, func(p []Position) { positions <- p })
+	ps, _ := h.st.SubscribePositions(h.ref, func(_ uint64, p []Position) { positions <- p })
 	h.run()
 	conn := h.fw.accept(t)
 	q := conn.subscribes(t, 1)["positions"]
@@ -1366,5 +1370,21 @@ func TestOrderEventRequiresStatusAndRemaining(t *testing.T) {
 		if _, err := w.event(cat); err == nil || !strings.Contains(err.Error(), "status / remaining") {
 			t.Fatalf("缺字段要报错: %+v / %v", w, err)
 		}
+	}
+}
+
+func TestStreamPositionsFrameWithoutSeqLeavesTheSubscriptionSyncing(t *testing.T) {
+	h := newWSHarness(t, nil)
+	ps, err := h.st.SubscribePositions(h.ref, func(uint64, []Position) { t.Error("缺 seq 的持仓帧不能交给回调") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.run()
+	conn := h.fw.accept(t)
+	q := conn.subscribes(t, 1)["positions"]
+	conn.ack(t, q, testEpoch, 1)
+	conn.send(t, map[string]any{"channel": "positions", "data": jsonObj(t, fixture(t, "positions.json"), nil), "epoch": testEpoch, "isSnapshot": true})
+	if e := h.waitState(ps, StateSyncing); e.Err == nil || !strings.Contains(e.Err.Error(), "seq") {
+		t.Fatalf("要报出持仓帧缺 seq: %v", e.Err)
 	}
 }

@@ -276,7 +276,7 @@ func TestContractVault(t *testing.T) {
 	}
 	must(st.SubscribeOrders(ref, func(u OrdersUpdate) { put(orders, u) }))
 	must(st.SubscribeAccount(ref, func(a *Account) { put(accounts, a) }))
-	must(st.SubscribePositions(ref, func(p []Position) { put(positions, p) }))
+	must(st.SubscribePositions(ref, func(_ uint64, p []Position) { put(positions, p) }))
 	must(st.SubscribeFills(ref, vaultHead, func(f Fill) { put(fills, f) }))
 	must(st.SubscribeLedger(ref, vaultHead, func(e LedgerEntry) { put(ledger, e) }))
 	runCtx, stop := context.WithCancel(ctx)
