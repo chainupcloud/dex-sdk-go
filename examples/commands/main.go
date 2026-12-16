@@ -4,6 +4,10 @@
 //
 //	go run ./examples/commands -url http://127.0.0.1:26080 -owner-key-file owner.key -subaccount 1 -market 0 -price 30000
 //
+// By default the grant lists -market alone (limits version 1). -all-markets grants every market of every
+// dex and -dex N every market of dex N (limits version 2): markets listed later are covered too and no
+// market spec version is pinned, so the grant does not need re-signing when a market is added or upgraded.
+//
 // owner.key 是主钱包私钥(hex 一行);子账户要先有保证金。
 package main
 
@@ -30,7 +34,15 @@ func main() {
 	sub := flag.Uint("subaccount", 1, "subaccount index")
 	market := flag.Uint("market", 0, "market id")
 	price := flag.Uint("price", 0, "post-only buy price in ticks, far from the market")
+	allMarkets := flag.Bool("all-markets", false, "grant every market of every dex, including markets listed later")
+	dex := flag.Int("dex", -1, "grant every market of this dex, including markets listed later")
 	flag.Parse()
+	if *allMarkets && *dex >= 0 {
+		log.Fatal("-all-markets and -dex are exclusive")
+	}
+	if *dex > 0xffff {
+		log.Fatalf("-dex %d is not a u16", *dex)
+	}
 	raw, err := os.ReadFile(*keyFile)
 	if err != nil {
 		log.Fatal(err)
@@ -58,14 +70,24 @@ func main() {
 	account := subs[j].SigningAccountID
 	log.Printf("policy %d epoch %d, subaccount %d = account %d", root.Policy, root.Epoch, *sub, account)
 
-	spec := uint64(0)
+	spec, marketDex := uint64(0), -1
 	for _, m := range must(c.SecurityMarkets(ctx)) {
-		if uint(m.Market) == *market && m.Dex == 0 {
-			spec = m.SpecVersion
+		if uint(m.Market) == *market && (m.Dex == 0 || *allMarkets || *dex >= 0) {
+			spec, marketDex = m.SpecVersion, int(m.Dex)
 		}
 	}
 	if spec == 0 {
 		log.Fatalf("市场 %d 不在 /v1/markets", *market)
+	}
+	limits := dexosv1.GrantLimits{WindowMs: 1000, Markets: []dexosv1.GrantMarket{{Market: uint16(*market), SpecVersion: spec, MinTick: 1, MaxTick: ^uint32(0)}}}
+	switch {
+	case *allMarkets:
+		limits = dexosv1.AllMarketsLimits(1000)
+	case *dex >= 0:
+		if marketDex != *dex {
+			log.Fatalf("market %d belongs to dex %d, not -dex %d", *market, marketDex, *dex)
+		}
+		limits = dexosv1.DexMarketsLimits(uint16(*dex), 1000)
 	}
 	agent := must(dexos.GenerateSigner())
 	var salt dexosv1.Hash
@@ -74,7 +96,7 @@ func main() {
 	grant := dexosv1.GrantSpec{Salt: salt, Agent: agent.Address(), Accounts: []uint32{account}, ExpectedIssuerEpoch: root.Epoch,
 		Actions:     []uint16{dexosv1.ActionCancelOrder, dexosv1.ActionBatchCancel, dexosv1.ActionBatchPlace, dexosv1.ActionBatchReplace2},
 		ExpiresAtMs: now.TimestampMs + uint64(time.Hour.Milliseconds()),
-		Limits:      dexosv1.GrantLimits{WindowMs: 1000, Markets: []dexosv1.GrantMarket{{Market: uint16(*market), SpecVersion: spec, MinTick: 1, MaxTick: ^uint32(0)}}}}
+		Limits:      limits}
 	payload, grantID := mustPair(net.EncodeGrantCapability(root.Policy, root.Epoch, grant))
 	submitAndWait(ctx, c, net, root, dexosv1.LaneManagement, payload, owner, "grant")
 
@@ -83,6 +105,7 @@ func main() {
 		for _, g := range must(c.SecurityGrants(ctx, root.Policy)).Grants {
 			if g.GrantID == grantID && g.Status == dexosv1.GrantActive {
 				grantEpoch = g.Epoch
+				log.Printf("grant limits version %d, market set %s, %d listed markets", g.LimitsVersion, g.MarketSet, len(g.Markets))
 			}
 		}
 		if grantEpoch != 0 {

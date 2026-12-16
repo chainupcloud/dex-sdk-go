@@ -211,6 +211,10 @@ type Grant struct {
 	Accounts    []uint32
 	ExpiresAtMs uint64
 	Markets     []GrantMarket
+	// LimitsVersion is the grant's limits layout (GrantLimitsV1 / GrantLimitsV2).
+	LimitsVersion uint64
+	// MarketSet is limits.marketSet; Listed for version 1 grants and for views that do not carry it.
+	MarketSet   MarketSet
 	Reclaimable string
 }
 
@@ -246,10 +250,12 @@ func (c *Client) SecurityGrants(ctx context.Context, policy uint64) (Grants, err
 				Namespace uint8  `json:"namespace"`
 				ID        uint16 `json:"id"`
 			} `json:"actions"`
-			Scope       json.RawMessage `json:"scope"`
-			ExpiresAtMs decU64          `json:"expiresAtMs"`
-			Limits      struct {
-				Markets []struct {
+			Scope         json.RawMessage `json:"scope"`
+			ExpiresAtMs   decU64          `json:"expiresAtMs"`
+			LimitsVersion decU64          `json:"limitsVersion"`
+			Limits        struct {
+				MarketSet json.RawMessage `json:"marketSet"`
+				Markets   []struct {
 					Market            uint16 `json:"market"`
 					MarketSpecVersion decU64 `json:"marketSpecVersion"`
 					MinTick           uint32 `json:"minTick"`
@@ -264,7 +270,9 @@ func (c *Client) SecurityGrants(ctx context.Context, policy uint64) (Grants, err
 	}
 	out := Grants{PolicyID: uint64(w.PolicyID), IssuerEpoch: uint64(w.IssuerEpoch), LiveGrants: w.LiveGrants, MaxLiveGrants: w.MaxLive, MaxGrants: w.MaxGrants, OccupiedGrants: w.OccupiedGrants}
 	for _, g := range w.Grants {
-		row := Grant{GrantID: g.GrantID, Epoch: uint64(g.Epoch), IssuerEpoch: uint64(g.IssuerEpoch), Status: g.Status, ExpiresAtMs: uint64(g.ExpiresAtMs)}
+		row := Grant{GrantID: g.GrantID, Epoch: uint64(g.Epoch), IssuerEpoch: uint64(g.IssuerEpoch), Status: g.Status, ExpiresAtMs: uint64(g.ExpiresAtMs),
+			LimitsVersion: uint64(g.LimitsVersion)}
+		row.MarketSet = viewMarketSet(g.Limits.MarketSet)
 		if g.Reclaimable != nil {
 			row.Reclaimable = *g.Reclaimable
 		}
@@ -984,4 +992,17 @@ func (c *Client) actionReceipt(ctx context.Context, actionID Hash, minSeq uint64
 		return CommandReceipt{}, &ReadViewBehindError{ReadSeq: uint64(w.HostLogIndex), RequiredSeq: uint64(w.RequiredSeq)}
 	}
 	return CommandReceipt{}, &Error{Status: resp.StatusCode, Code: securityErrorCode(raw), Body: string(raw)}
+}
+
+// viewMarketSet reads limits.marketSet of a grant view. A missing or null value is Listed; a value this SDK does not
+// know keeps the row as MarketSetUnknown instead of failing the whole list.
+func viewMarketSet(raw json.RawMessage) MarketSet {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ListedMarkets()
+	}
+	var s MarketSet
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return MarketSet{Kind: MarketSetUnknown}
+	}
+	return s
 }

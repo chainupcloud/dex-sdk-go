@@ -200,6 +200,33 @@ for _, w := range kf.Wallets {
 完整示例见 [`examples/subaccounts`](examples/subaccounts/main.go):`go run ./examples/subaccounts -keys api-wallets-xxxx.json -rounds 5`。
 子账户要先从主账户划转保证金,否则挂单被拒 `InsufficientMargin`。
 
+### 授权整个 dex / 全部市场(账本授权 141)
+
+账本授权(`GrantSpec` / `Network.EncodeGrantCapability`,命令 141)在额度版本 1 下逐个列市场,每个市场钉死规格版本:
+以后新上的市场下单被拒 `ScopeMismatch`,规格升级过的市场被拒 `PolicyVersionMismatch`,都得主钱包重新签授权。
+额度版本 2 多一个市场范围,签一次就覆盖整个 dex 或全部 dex,含以后新上的市场:
+
+| `GrantLimits.MarketSet` | 覆盖 |
+|---|---|
+| `ListedMarkets()`(零值) | 只认 `Markets` 清单,与版本 1 相同 |
+| `DexMarkets(d)` | 下单那一刻属于 dex `d` 的全部市场 |
+| `AllDexMarkets()` | 全部 dex 的全部市场(与 Hyperliquid 的 API 钱包范围相同) |
+
+```go
+limits := dexosv1.DexMarketsLimits(3, 1000)    // 或 dexosv1.AllMarketsLimits(1000);LimitsVersion = 2,Markets 为空
+limits.MaxOrderQuoteAtoms = big.NewInt(50_000_000_000) // 可选上限照样对覆盖到的每个市场生效
+grant := dexosv1.GrantSpec{Salt: salt, Agent: agent.Address(), Accounts: []uint32{account}, ExpectedIssuerEpoch: root.Epoch,
+    Actions: []uint16{dexosv1.ActionBatchPlace, dexosv1.ActionBatchCancel, dexosv1.ActionBatchReplace2}, ExpiresAtMs: expires, Limits: limits}
+payload, grantID, err := net.EncodeGrantCapability(root.Policy, root.Epoch, grant)
+```
+
+- 范围覆盖到、但不在 `Markets` 里的市场,按全价格带和账本当前规格版本判定(不钉版本)。同时写进 `Markets` 的市场照旧按那一行钉版本、限价格带,可以在宽授权里单独收窄几个市场。
+- `LimitsVersion` 留 0 就编码成版本 1,字节与以前完全相同;版本 1 配 Listed 以外的范围会报错。版本 2 配 Listed 时 `Markets` 仍不能为空。
+- 版本 2 只接受「账户发给 agent 的交易授权」;没有这个功能的节点回 `FeatureNotReady`。已发出的版本 1 授权原样有效;想换成范围授权,就新签一个版本 2 授权、撤掉旧的。
+- 范围变宽意味着 key 泄露后能交易的市场更多,包括新上、流动性差的市场。它仍然不能提币和转账;请设金额上限与到期时间,有疑问就撤销。
+- `SecurityGrants` 每行带 `LimitsVersion` 与 `MarketSet`(视图里的 `limits.marketSet`:`"listed"` | `{"dex": d}` | `"allDexes"`;视图没有这个字段时按 Listed,本 SDK 不认识的取值读成 `MarketSetUnknown`,不会让整个列表报错)。
+- [`examples/commands`](examples/commands/main.go) 用 `-all-markets` 或 `-dex N` 完整演示一遍。
+
 ---
 
 ## 连接参数
