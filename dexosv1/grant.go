@@ -56,6 +56,8 @@ const (
 	MarketSetDex MarketSetKind = 1
 	// MarketSetAllDexes covers every market of every dex at order time.
 	MarketSetAllDexes MarketSetKind = 2
+	// MarketSetUnknown marks a grant view whose marketSet this SDK does not know (a newer node); it is never encoded.
+	MarketSetUnknown MarketSetKind = 255
 )
 
 // MarketSet is the market range of a grant. The zero value is Listed. Markets covered by Dex / AllDexes
@@ -85,6 +87,8 @@ func (s MarketSet) String() string {
 		return fmt.Sprintf("dex %d", s.Dex)
 	case MarketSetAllDexes:
 		return "allDexes"
+	case MarketSetUnknown:
+		return "unknown"
 	}
 	return fmt.Sprintf("MarketSet(%d)", s.Kind)
 }

@@ -224,7 +224,7 @@ payload, grantID, err := net.EncodeGrantCapability(root.Policy, root.Epoch, gran
 - `LimitsVersion` 留 0 就编码成版本 1,字节与以前完全相同;版本 1 配 Listed 以外的范围会报错。版本 2 配 Listed 时 `Markets` 仍不能为空。
 - 版本 2 只接受「账户发给 agent 的交易授权」;没有这个功能的节点回 `FeatureNotReady`。已发出的版本 1 授权原样有效;想换成范围授权,就新签一个版本 2 授权、撤掉旧的。
 - 范围变宽意味着 key 泄露后能交易的市场更多,包括新上、流动性差的市场。它仍然不能提币和转账;请设金额上限与到期时间,有疑问就撤销。
-- `SecurityGrants` 每行带 `LimitsVersion` 与 `MarketSet`(视图里的 `limits.marketSet`:`"listed"` | `{"dex": d}` | `"allDexes"`;视图没有这个字段时按 Listed)。
+- `SecurityGrants` 每行带 `LimitsVersion` 与 `MarketSet`(视图里的 `limits.marketSet`:`"listed"` | `{"dex": d}` | `"allDexes"`;视图没有这个字段时按 Listed,本 SDK 不认识的取值读成 `MarketSetUnknown`,不会让整个列表报错)。
 - [`examples/commands`](examples/commands/main.go) 用 `-all-markets` 或 `-dex N` 完整演示一遍。
 
 ---

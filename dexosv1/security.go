@@ -254,7 +254,7 @@ func (c *Client) SecurityGrants(ctx context.Context, policy uint64) (Grants, err
 			ExpiresAtMs   decU64          `json:"expiresAtMs"`
 			LimitsVersion decU64          `json:"limitsVersion"`
 			Limits        struct {
-				MarketSet *MarketSet `json:"marketSet"`
+				MarketSet json.RawMessage `json:"marketSet"`
 				Markets   []struct {
 					Market            uint16 `json:"market"`
 					MarketSpecVersion decU64 `json:"marketSpecVersion"`
@@ -272,9 +272,7 @@ func (c *Client) SecurityGrants(ctx context.Context, policy uint64) (Grants, err
 	for _, g := range w.Grants {
 		row := Grant{GrantID: g.GrantID, Epoch: uint64(g.Epoch), IssuerEpoch: uint64(g.IssuerEpoch), Status: g.Status, ExpiresAtMs: uint64(g.ExpiresAtMs),
 			LimitsVersion: uint64(g.LimitsVersion)}
-		if g.Limits.MarketSet != nil {
-			row.MarketSet = *g.Limits.MarketSet
-		}
+		row.MarketSet = viewMarketSet(g.Limits.MarketSet)
 		if g.Reclaimable != nil {
 			row.Reclaimable = *g.Reclaimable
 		}
@@ -994,4 +992,17 @@ func (c *Client) actionReceipt(ctx context.Context, actionID Hash, minSeq uint64
 		return CommandReceipt{}, &ReadViewBehindError{ReadSeq: uint64(w.HostLogIndex), RequiredSeq: uint64(w.RequiredSeq)}
 	}
 	return CommandReceipt{}, &Error{Status: resp.StatusCode, Code: securityErrorCode(raw), Body: string(raw)}
+}
+
+// viewMarketSet reads limits.marketSet of a grant view. A missing or null value is Listed; a value this SDK does not
+// know keeps the row as MarketSetUnknown instead of failing the whole list.
+func viewMarketSet(raw json.RawMessage) MarketSet {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ListedMarkets()
+	}
+	var s MarketSet
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return MarketSet{Kind: MarketSetUnknown}
+	}
+	return s
 }

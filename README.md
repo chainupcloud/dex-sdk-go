@@ -198,7 +198,7 @@ payload, grantID, err := net.EncodeGrantCapability(root.Policy, root.Epoch, gran
 - Leaving `LimitsVersion` at 0 encodes version 1, byte for byte as before; version 1 refuses a market set other than Listed. Version 2 with Listed still needs a non-empty `Markets`.
 - Version 2 is accepted only for grants from an account to an agent for trade actions; a node without this feature answers `FeatureNotReady`. Existing version 1 grants stay as they are: to switch, sign a version 2 grant and revoke the old one.
 - The wider range means a leaked key can trade more markets, including thinly traded new ones. It still cannot withdraw or transfer; set amount caps and an expiry, and revoke when in doubt.
-- `SecurityGrants` returns `LimitsVersion` and `MarketSet` per grant (`limits.marketSet` in the view: `"listed"` | `{"dex": d}` | `"allDexes"`; a view without it reads as Listed).
+- `SecurityGrants` returns `LimitsVersion` and `MarketSet` per grant (`limits.marketSet` in the view: `"listed"` | `{"dex": d}` | `"allDexes"`; a view without it reads as Listed, and a value this SDK does not know reads as `MarketSetUnknown` instead of failing the list).
 - [`examples/commands`](examples/commands/main.go) shows it end to end with `-all-markets` or `-dex N`.
 
 ---

@@ -316,8 +316,15 @@ func TestSecurityGrantsReadsTheMarketSet(t *testing.T) {
 		t.Errorf("agent %s", gs.Grants[2].Agent.Hex())
 	}
 
-	resp = body(row(1, "2", `"everything"`))
-	if _, err := c.SecurityGrants(context.Background(), 7); err == nil {
-		t.Fatal("an unknown market set must be an error")
+	resp = body(row(1, "2", `"everything"`), row(2, "2", `"allDexes"`))
+	gs, err = c.SecurityGrants(context.Background(), 7)
+	if err != nil {
+		t.Fatalf("a market set this SDK does not know must not fail the list: %v", err)
+	}
+	if len(gs.Grants) != 2 || gs.Grants[0].MarketSet.Kind != MarketSetUnknown || gs.Grants[1].MarketSet != AllDexMarkets() {
+		t.Fatalf("grants %+v", gs.Grants)
+	}
+	if err := gs.Grants[0].MarketSet.validate(); err == nil {
+		t.Fatal("an unknown market set read from a view must not be encodable")
 	}
 }
