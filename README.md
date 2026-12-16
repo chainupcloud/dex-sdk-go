@@ -176,6 +176,31 @@ for _, w := range kf.Wallets {
 
 For the full example see [`examples/subaccounts`](examples/subaccounts/main.go): `go run ./examples/subaccounts -keys api-wallets-xxxx.json -rounds 5`. A subaccount needs margin transferred from the main account first, or orders are rejected with `InsufficientMargin`.
 
+### Granting a whole dex or all markets (ledger grant 141)
+
+A ledger grant (`GrantSpec` / `Network.EncodeGrantCapability`, command 141) with limits version 1 lists its markets one by one, each pinned to a market spec version. A market listed later is rejected with `ScopeMismatch`, and a market whose spec is upgraded is rejected with `PolicyVersionMismatch`; either way the master wallet has to sign a new grant. Limits version 2 adds a market set, so one signature covers a whole dex or every dex, including markets listed later:
+
+| `GrantLimits.MarketSet` | Covers |
+|---|---|
+| `ListedMarkets()` (zero value) | only `Markets`, the same as version 1 |
+| `DexMarkets(d)` | every market that belongs to dex `d` when the order is placed |
+| `AllDexMarkets()` | every market of every dex (the Hyperliquid API wallet range) |
+
+```go
+limits := dexosv1.DexMarketsLimits(3, 1000)    // or dexosv1.AllMarketsLimits(1000); LimitsVersion = 2, Markets empty
+limits.MaxOrderQuoteAtoms = big.NewInt(50_000_000_000) // the optional caps still apply to every covered market
+grant := dexosv1.GrantSpec{Salt: salt, Agent: agent.Address(), Accounts: []uint32{account}, ExpectedIssuerEpoch: root.Epoch,
+    Actions: []uint16{dexosv1.ActionBatchPlace, dexosv1.ActionBatchCancel, dexosv1.ActionBatchReplace2}, ExpiresAtMs: expires, Limits: limits}
+payload, grantID, err := net.EncodeGrantCapability(root.Policy, root.Epoch, grant)
+```
+
+- Covered markets that are not in `Markets` trade with the full tick band and the ledger's current spec version (nothing is pinned). A market you also put in `Markets` keeps that row's pinned version and tick band, so you can narrow a few markets inside a wide grant.
+- Leaving `LimitsVersion` at 0 encodes version 1, byte for byte as before; version 1 refuses a market set other than Listed. Version 2 with Listed still needs a non-empty `Markets`.
+- Version 2 is accepted only for grants from an account to an agent for trade actions; a node without this feature answers `FeatureNotReady`. Existing version 1 grants stay as they are: to switch, sign a version 2 grant and revoke the old one.
+- The wider range means a leaked key can trade more markets, including thinly traded new ones. It still cannot withdraw or transfer; set amount caps and an expiry, and revoke when in doubt.
+- `SecurityGrants` returns `LimitsVersion` and `MarketSet` per grant (`limits.marketSet` in the view: `"listed"` | `{"dex": d}` | `"allDexes"`; a view without it reads as Listed).
+- [`examples/commands`](examples/commands/main.go) shows it end to end with `-all-markets` or `-dex N`.
+
 ---
 
 ## Connection parameters
