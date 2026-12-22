@@ -2,7 +2,6 @@ package dexosv1
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -100,26 +99,39 @@ func TestBuilderNotFound(t *testing.T) {
 	}
 }
 
-func TestBuilderNamesItsOwnDex(t *testing.T) {
+func TestBuilderOwnedDexesFollowsTheLedgerOwner(t *testing.T) {
+	const registration = `{"builder":{"builder":2,"owner":{"account":135,"policyId":"134"}}}`
 	for name, c := range map[string]struct {
-		body string
-		want string
+		registration string
+		pages        map[string]string
+		want         string
 	}{
-		"own dex":  {`{"builderId":2,"dex":6}`, "6"},
-		"dex zero": {`{"builderId":2,"dex":0}`, "0"},
-		"null":     {`{"builderId":2,"dex":null}`, "none"},
-		"missing":  {`{"builderId":2}`, "none"},
+		"one":        {registration, map[string]string{"": `{"dexes":[{"dex":6,"currentOwner":{"account":135}}],"next":null}`}, "[6]"},
+		"none":       {registration, map[string]string{"": `{"dexes":[],"next":null}`}, "[]"},
+		"paged":      {registration, map[string]string{"": `{"dexes":[{"dex":6,"currentOwner":{"account":135}}],"next":6}`, "6": `{"dexes":[{"dex":9,"currentOwner":{"account":135}}],"next":null}`}, "[6 9]"},
+		"foreign":    {registration, map[string]string{"": `{"dexes":[{"dex":7,"currentOwner":{"account":174}}],"next":null}`}, "error"},
+		"no owner":   {`{"builder":{"builder":2}}`, nil, "error"},
+		"owner zero": {`{"builder":{"builder":2,"owner":{"account":0}}}`, nil, "error"},
 	} {
-		var b Builder
-		if err := json.Unmarshal([]byte(c.body), &b); err != nil {
-			t.Fatal(err)
-		}
-		got := "none"
-		if b.Dex != nil {
-			got = fmt.Sprint(*b.Dex)
-		}
-		if got != c.want {
-			t.Errorf("%s: dex %s, want %s", name, got, c.want)
-		}
+		t.Run(name, func(t *testing.T) {
+			f, client := newFake(t)
+			f.routes["/v1/builder-registrations/2"] = func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, c.registration) }
+			f.routes["/v1/dexes"] = func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("ownerAccount") != "135" {
+					t.Errorf("query %s", r.URL.RawQuery)
+				}
+				fmt.Fprint(w, c.pages[r.URL.Query().Get("after")])
+			}
+			got, err := client.BuilderOwnedDexes(context.Background(), 2)
+			if err != nil {
+				if c.want != "error" {
+					t.Fatal(err)
+				}
+				return
+			}
+			if fmt.Sprint(got) != c.want {
+				t.Fatalf("dexes %v, want %s", got, c.want)
+			}
+		})
 	}
 }
