@@ -256,6 +256,7 @@ type Order struct {
 	Lots            uint64
 	FilledLots      uint64
 	RemainingLots   uint64
+	ReducedLots     uint64
 	Status          string
 	// TIF "gtc" | "ioc" | "alo" | "fok",只有条件单有;nil = 在簿挂单(执行层不保留簿上单的 tif,`alo` 进簿后同 `gtc`)。
 	TIF *string
@@ -284,6 +285,7 @@ type wireOrder struct {
 	Size          string  `json:"size"`
 	Filled        string  `json:"filled"`
 	Remaining     string  `json:"remaining"`
+	Reduced       *string `json:"reduced"`
 	Status        string  `json:"status"`
 	TIF           *string `json:"tif"`
 	ReduceOnly    *bool   `json:"reduceOnly"`
@@ -345,6 +347,11 @@ func (w wireOrder) order(cat *Catalog) (Order, error) {
 	}{{"size", w.Size, &o.Lots}, {"filled", w.Filled, &o.FilledLots}, {"remaining", w.Remaining, &o.RemainingLots}} {
 		if *f.out, err = m.Scale.Lots(f.in); err != nil {
 			return Order{}, fmt.Errorf("dexosv1: 挂单 %s %s: %w", w.OrderID, f.name, err)
+		}
+	}
+	if w.Reduced != nil {
+		if o.ReducedLots, err = m.Scale.Lots(*w.Reduced); err != nil {
+			return Order{}, fmt.Errorf("dexosv1: 挂单 %s reduced: %w", w.OrderID, err)
 		}
 	}
 	if w.Trigger != nil {

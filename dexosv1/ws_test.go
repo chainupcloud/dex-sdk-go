@@ -786,6 +786,48 @@ func TestStreamOrderChangesCarryOnlyTheChangedOrder(t *testing.T) {
 	quiet(t, ups, 30*time.Millisecond)
 }
 
+func TestStreamOrderCutToThePositionStaysOpenAndIsNotCountedAsFilled(t *testing.T) {
+	h := newWSHarness(t, nil)
+	ups := make(chan OrderChange, 16)
+	sub, _ := h.st.SubscribeOrderChanges(h.ref, func(c OrderChange) { ups <- c })
+	h.run()
+	conn := h.fw.accept(t)
+	conn.ack(t, conn.subscribes(t, 1)["orders"], testEpoch, 9)
+	resting := func(reduced string) map[string]any {
+		return map[string]any{"address": testAddr, "subaccount": 0, "orders": []any{map[string]any{"orderId": "7", "clientOrderId": "dro-1", "symbol": "ETH-USD",
+			"side": "sell", "price": "2495", "size": "1", "filled": "0.1", "remaining": "0.8", "reduced": reduced, "tif": nil, "reduceOnly": true, "trigger": nil, "status": "open"}}}
+	}
+	conn.push(t, "orders", resting("0.1"), 10, testEpoch, true)
+	if c := recv(t, ups); len(c.Open) != 1 || c.Open[0].ReducedLots != 10 || c.Open[0].FilledLots != 10 || c.Open[0].RemainingLots != 80 {
+		t.Fatalf("snapshot of a cut order: %+v", c)
+	}
+	h.waitState(sub, StateLive)
+
+	conn.push(t, "orders", orderFrame(map[string]any{"orderId": "7", "clientOrderId": "dro-1", "event": "reduced", "status": "open",
+		"reduced": "0.5", "remaining": "0.3", "reason": "reduceOnly"}), 11, testEpoch, false)
+	c := recv(t, ups)
+	if c.Event.Kind != "reduced" || c.Event.ReducedLots != 50 || c.Order == nil || c.Order.RemainingLots != 30 || c.Order.ReducedLots != 60 || c.Order.FilledLots != 10 || c.Order.Lots != 100 {
+		t.Fatalf("a cut leaves the order open with less on the book and the same fills: %+v / %+v", c.Event, c.Order)
+	}
+	conn.push(t, "orders", orderFrame(map[string]any{"orderId": "7", "clientOrderId": "dro-1", "event": "fill", "fillId": "12-0-1",
+		"lastFilled": "0.1", "remaining": "0.2", "status": "open"}), 12, testEpoch, false)
+	if c = recv(t, ups); c.Order == nil || c.Order.RemainingLots != 20 || c.Order.FilledLots != 20 || c.Order.ReducedLots != 60 {
+		t.Fatalf("a later fill counts only itself: %+v", c.Order)
+	}
+	if got := sub.State(); got != StateLive {
+		t.Fatalf("the subscription stays live through a cut: %v", got)
+	}
+}
+
+func TestOrderReducedEventRequiresTheAmountCut(t *testing.T) {
+	f, c := newFake(t)
+	cat := catalog(t, f, c)
+	s := func(v string) *string { return &v }
+	if _, err := (wireOrderEvent{OrderID: "7", Symbol: "ETH-USD", Event: "reduced", Status: s("open"), Remaining: s("0.3")}).event(cat); err == nil || !strings.Contains(err.Error(), "reduced") {
+		t.Fatalf("a cut without its amount is an error: %v", err)
+	}
+}
+
 // fills 补拉:确认帧之后补拉到它给的起点(历史没写到就等,期间到的帧先缓存);接上之后的帧直接交付;不缺不重。
 func TestStreamFillsBackfillAndDedup(t *testing.T) {
 	h := newWSHarness(t, nil)
