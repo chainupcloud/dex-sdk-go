@@ -2,7 +2,9 @@ package dexosv1
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -95,5 +97,29 @@ func TestBuilderNotFound(t *testing.T) {
 	var e *Error
 	if !errors.As(err, &e) || e.Code != "GatewayBuilderNotFound" {
 		t.Fatalf("要 GatewayBuilderNotFound,实际 %v", err)
+	}
+}
+
+func TestBuilderNamesItsOwnDex(t *testing.T) {
+	for name, c := range map[string]struct {
+		body string
+		want string
+	}{
+		"own dex":  {`{"builderId":2,"dex":6}`, "6"},
+		"dex zero": {`{"builderId":2,"dex":0}`, "0"},
+		"null":     {`{"builderId":2,"dex":null}`, "none"},
+		"missing":  {`{"builderId":2}`, "none"},
+	} {
+		var b Builder
+		if err := json.Unmarshal([]byte(c.body), &b); err != nil {
+			t.Fatal(err)
+		}
+		got := "none"
+		if b.Dex != nil {
+			got = fmt.Sprint(*b.Dex)
+		}
+		if got != c.want {
+			t.Errorf("%s: dex %s, want %s", name, got, c.want)
+		}
 	}
 }

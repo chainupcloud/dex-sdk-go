@@ -6,6 +6,8 @@ import "context"
 // 入口由请求的 Host 决定(白标前端的域名);按内网地址连接时用 [Client.Host] 带上公网域名。
 type Builder struct {
 	BuilderID uint32 `json:"builderId"`
+	// Dex is the builder's own dex; nil = the builder has no dex of its own.
+	Dex *uint16 `json:"dex"`
 	// Status "active" | "disabled"。
 	Status  string         `json:"status"`
 	Catalog BuilderCatalog `json:"catalog"`
