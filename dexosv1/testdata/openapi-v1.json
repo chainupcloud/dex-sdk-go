@@ -3719,6 +3719,11 @@
               "canceled",
               "expired"
             ]
+          },
+          "reduced": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+            "description": "Decimal string: size cut from a resting reduce-only order when the position became smaller than the order (the order stays open; order history lists each cut as a `reduced` row). `0` when never cut"
           }
         }
       },
@@ -3761,13 +3766,15 @@
               "fill",
               "canceled",
               "expired",
+              "reduced",
               "placed",
               "triggered",
               "rejected",
               "autocanceled",
-              "twapPlaced"
+              "twapPlaced",
+              "twapSliceRejected"
             ],
-            "description": "`twapPlaced` = a TWAP parent order was placed (`size` is the total, `slices` the number of slices); its slices are child orders that reuse the parent's `orderId`, so their `accepted` / `fill` rows fold into the same order"
+            "description": "`twapPlaced` TWAP parent (`size` total, `slices` count); slice rows reuse its `orderId`. `twapSliceRejected` a slice was refused, its size moves to the next; 3 in a row end the TWAP. `rejected` refused at trigger"
           },
           "side": {
             "type": [
@@ -3843,6 +3850,11 @@
           },
           "fillId": {
             "type": "string"
+          },
+          "reduced": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+            "description": "`reduced` rows (resting reduce-only order cut to the closable size, still open): size cut; subtract it from the remaining size"
           }
         }
       },

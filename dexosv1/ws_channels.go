@@ -180,7 +180,7 @@ func (st *Stream) SubscribePositions(ref AccountRef, fn func(asOfSeq uint64, ps 
 
 // OrderEvent 一个订单事件(`orders` 增量帧)。
 type OrderEvent struct {
-	// Kind "accepted" | "fill" | "canceled" | "expired"
+	// Kind "accepted" | "fill" | "reduced" | "canceled" | "expired"
 	Kind          string
 	OrderID       uint64
 	ClientOrderID *string
@@ -201,6 +201,7 @@ type OrderEvent struct {
 	// 以下只有 fill 帧有
 	FillID         string
 	LastFilledLots *uint64
+	ReducedLots    uint64
 	TS             int64
 }
 
@@ -225,6 +226,7 @@ type wireOrderEvent struct {
 	Filled        *string `json:"filled"`
 	Remaining     *string `json:"remaining"`
 	LastFilled    *string `json:"lastFilled"`
+	Reduced       *string `json:"reduced"`
 	FillID        *string `json:"fillId"`
 	TS            int64   `json:"ts"`
 }
@@ -372,6 +374,13 @@ func (w wireOrderEvent) event(cat *Catalog) (*OrderEvent, error) {
 		if ev.LastFilledLots, err = lots("lastFilled", w.LastFilled); err != nil {
 			return nil, err
 		}
+	case "reduced":
+		if w.Reduced == nil {
+			return nil, fmt.Errorf("dexosv1: orders reduced 帧 %s 缺 reduced", w.OrderID)
+		}
+		if ev.ReducedLots, err = m.Scale.Lots(*w.Reduced); err != nil {
+			return nil, fmt.Errorf("dexosv1: orders 帧 %s reduced: %w", w.OrderID, err)
+		}
 	case "canceled", "expired":
 	default:
 		return nil, fmt.Errorf("dexosv1: orders 帧 %s 的 event %q 不认识", w.OrderID, w.Event)
@@ -396,7 +405,8 @@ func applyOrderEvent(open map[uint64]Order, ev *OrderEvent) error {
 		return fmt.Errorf("dexosv1: orders 帧说订单 %d 在挂,本地集合里没有它", ev.OrderID)
 	}
 	o.RemainingLots = ev.RemainingLots
-	o.FilledLots = o.Lots - o.RemainingLots
+	o.ReducedLots += ev.ReducedLots
+	o.FilledLots = o.Lots - o.RemainingLots - o.ReducedLots
 	if ev.ClientOrderID != nil {
 		o.ClientOrderID = ev.ClientOrderID
 	}
