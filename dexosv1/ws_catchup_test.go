@@ -129,6 +129,7 @@ func TestStreamLaggedDuringAWindowedCatchUpMovesItsEnd(t *testing.T) {
 		t.Fatalf("the first window delivers what it read: %s", f.ID)
 	}
 	conn.send(t, map[string]any{"channel": "lagged", "data": map[string]any{"dropped": 2, "epoch": testEpoch, "upper": "12000009-1-4294967295", "reason": "buffer"}})
+	h.waitState(sub, StateSyncing)
 	conn.push(t, "fills", private(fillRow("12000010-0-0")), 12_000_010, testEpoch, false)
 	fh.set(func(fh *fakeHistory) { fh.complete = 12_000_000 })
 	quiet(t, fills, 100*time.Millisecond)
@@ -137,6 +138,41 @@ func TestStreamLaggedDuringAWindowedCatchUpMovesItsEnd(t *testing.T) {
 	}
 	fh.set(func(fh *fakeHistory) { fh.complete = 12_000_010 })
 	if got, want := ids(t, fills, 4, fillID), []string{"12000000-0-0", "12000005-0-0", "12000009-1-3", "12000010-0-0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	h.waitState(sub, StateLive)
+}
+
+func TestStreamBufferedFramesWaitUntilTheLaggedRangeIsReadBack(t *testing.T) {
+	h := newWSHarness(t, nil)
+	fh := h.history(5_000_100)
+	fh.set(func(fh *fakeHistory) { fh.span = 5_000_000 })
+	fh.add("/v1/account/fills", fillRow("200-0-0"), fillRow("12000001-0-0"), fillRow("17000000-0-0"))
+	fills := make(chan Fill, 8)
+	sub, err := h.st.SubscribeFills(h.ref, HistoryCursor{After: cursorAt(100).String(), Epoch: testEpoch}, func(f Fill) { fills <- f })
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.run()
+	conn := h.fw.accept(t)
+	conn.ack(t, conn.subscribes(t, 1)["fills"], testEpoch, 12_000_000)
+	if f := recv(t, fills); f.ID != "200-0-0" {
+		t.Fatalf("got %s", f.ID)
+	}
+	conn.push(t, "fills", private(fillRow("12000001-0-0")), 12_000_001, testEpoch, false)
+	conn.send(t, map[string]any{"channel": "lagged", "data": map[string]any{"dropped": 1, "epoch": testEpoch, "upper": cursorAt(17_500_000).String(), "reason": "buffer"}})
+	h.waitState(sub, StateSyncing)
+	conn.push(t, "fills", private(fillRow("17500001-0-0")), 17_500_001, testEpoch, false)
+	fh.set(func(fh *fakeHistory) { fh.complete = 15_000_100 })
+	if f := recv(t, fills); f.ID != "12000001-0-0" {
+		t.Fatalf("got %s", f.ID)
+	}
+	quiet(t, fills, 100*time.Millisecond)
+	if sub.State() == StateLive {
+		t.Fatal("live before the lagged range is read back")
+	}
+	fh.set(func(fh *fakeHistory) { fh.complete = 17_500_001 })
+	if got, want := ids(t, fills, 2, fillID), []string{"17000000-0-0", "17500001-0-0"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 	h.waitState(sub, StateLive)
