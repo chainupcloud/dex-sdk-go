@@ -132,6 +132,8 @@ func (h *histSync) reset() {
 
 const matchedSettleEvery = 1024
 
+const catchUpSpan = 5_000_000
+
 func (st *Stream) histSettle(sub *Subscription, upper cpos) {
 	h := sub.hist
 	if !h.last.less(upper) {
@@ -406,7 +408,6 @@ func (st *Stream) histLagged(sub *Subscription, lag *LaggedError, upper cpos) {
 	st.histKick(sub)
 }
 
-// histKick 需要补拉且没有一轮在跑时,在后台起一轮。目标依次是 lagTo(确认帧起点 / lagged 上界)、缓存的第一帧。
 func (st *Stream) histKick(sub *Subscription) {
 	h := sub.hist
 	if h.running || sub.State() == StateFailed || st.isRemoved(sub) {
@@ -425,6 +426,9 @@ func (st *Stream) histKick(sub *Subscription) {
 	}
 	h.running = true
 	from, epoch, ctx := h.queued, h.epoch, st.ctx
+	if start, err := parseCursor(from); err == nil && start.seq+catchUpSpan < target.seq {
+		target = cursorAt(start.seq + catchUpSpan)
+	}
 	go func() {
 		items, err := st.histFetch(ctx, h, from, epoch, target)
 		st.post(func() { st.histDone(sub, target, items, err) })
@@ -481,6 +485,7 @@ func (st *Stream) histDone(sub *Subscription, upper cpos, items []histItem, err 
 		})
 		return
 	}
+	sub.retries = 0
 	for _, it := range items {
 		st.histEmit(sub, it)
 	}
@@ -489,6 +494,8 @@ func (st *Stream) histDone(sub *Subscription, upper cpos, items []histItem, err 
 	}
 	if h.matched {
 		st.histSettle(sub, upper)
+	} else if reached, err := parseCursor(h.queued); err == nil && reached.less(upper) {
+		h.queued = upper.String()
 	}
 	if h.lagging && !h.covered.less(h.lagTo) {
 		h.lagging, h.streaming = false, true
@@ -502,7 +509,6 @@ func (st *Stream) histDone(sub *Subscription, upper cpos, items []histItem, err 
 			st.histEmit(sub, it)
 		}
 		h.buf = nil
-		sub.retries = 0
 		st.setState(sub, StateLive, nil)
 	}
 	st.histKick(sub)

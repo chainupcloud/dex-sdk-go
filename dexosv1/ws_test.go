@@ -329,6 +329,9 @@ type fakeHistory struct {
 	complete uint64 // 执行历史已完整到的日志位号;上界超过它答 400 GatewayHistoryIncomplete
 	rows     map[string][]map[string]any
 	queries  map[string][]url.Values
+	span     uint64
+	refuse   int
+	flaky    map[string]bool
 }
 
 // history 装上成交 / 流水两个补拉接口。
@@ -382,6 +385,14 @@ func (fh *fakeHistory) handler(t *testing.T, path, field string) http.HandlerFun
 		if err1 != nil || err2 != nil {
 			t.Errorf("补拉要带 after 与 upper: %v", q)
 			writeJSON(w, 400, map[string]any{"error": map[string]any{"code": "GatewayBadRequest", "message": "bad cursor", "num": 10400}})
+			return
+		}
+		first := fh.flaky != nil && !fh.flaky[q.Get("after")]
+		if first {
+			fh.flaky[q.Get("after")] = true
+		}
+		if first || fh.span > 0 && upper.seq-after.seq > fh.span || fh.refuse > 0 && len(fh.queries[path]) == fh.refuse {
+			writeJSON(w, 503, map[string]any{"error": map[string]any{"code": "GatewayUnavailable", "message": "history: read deadline exceeded", "num": 10503}})
 			return
 		}
 		if upper.seq > fh.complete {
