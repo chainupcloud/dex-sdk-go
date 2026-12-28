@@ -485,6 +485,7 @@ func (st *Stream) histDone(sub *Subscription, upper cpos, items []histItem, err 
 		})
 		return
 	}
+	sub.retries = 0
 	for _, it := range items {
 		st.histEmit(sub, it)
 	}
@@ -508,7 +509,6 @@ func (st *Stream) histDone(sub *Subscription, upper cpos, items []histItem, err 
 			st.histEmit(sub, it)
 		}
 		h.buf = nil
-		sub.retries = 0
 		st.setState(sub, StateLive, nil)
 	}
 	st.histKick(sub)
