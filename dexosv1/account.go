@@ -187,18 +187,24 @@ type Position struct {
 	Notional        string // USDC
 	UnrealizedPnl   string // USDC,带符号
 	FundingIndex    string
+	// IsolatedEquity 逐仓仓位自己的权益(USDC);nil = 全仓仓位。
+	IsolatedEquity *string
+	// LiquidationPrice 逐仓仓位的强平价;nil = 全仓仓位,或服务端算不出。
+	LiquidationPrice *string
 }
 
 type wirePosition struct {
-	Symbol        string `json:"symbol"`
-	Kind          string `json:"kind"`
-	Side          string `json:"side"`
-	Size          string `json:"size"`
-	EntryPrice    string `json:"entryPrice"`
-	MarkPrice     string `json:"markPrice"`
-	Notional      string `json:"notional"`
-	UnrealizedPnl string `json:"unrealizedPnl"`
-	FundingIndex  string `json:"fundingIndex"`
+	Symbol           string  `json:"symbol"`
+	Kind             string  `json:"kind"`
+	Side             string  `json:"side"`
+	Size             string  `json:"size"`
+	EntryPrice       string  `json:"entryPrice"`
+	MarkPrice        string  `json:"markPrice"`
+	Notional         string  `json:"notional"`
+	UnrealizedPnl    string  `json:"unrealizedPnl"`
+	FundingIndex     string  `json:"fundingIndex"`
+	IsolatedEquity   *string `json:"isolatedEquity"`
+	LiquidationPrice *string `json:"liquidationPrice"`
 }
 
 func (c *Client) Positions(ctx context.Context, cat *Catalog, ref AccountRef) ([]Position, error) {
@@ -224,7 +230,8 @@ func positionsFrom(cat *Catalog, in []wirePosition) ([]Position, error) {
 			return nil, err
 		}
 		p := Position{Symbol: w.Symbol, Kind: m.Kind, SigningMarketID: m.SigningMarketID, Side: w.Side, EntryPrice: w.EntryPrice,
-			Notional: w.Notional, UnrealizedPnl: w.UnrealizedPnl, FundingIndex: w.FundingIndex}
+			Notional: w.Notional, UnrealizedPnl: w.UnrealizedPnl, FundingIndex: w.FundingIndex,
+			IsolatedEquity: w.IsolatedEquity, LiquidationPrice: w.LiquidationPrice}
 		if p.Lots, err = m.Scale.signedLots(w.Size); err != nil {
 			return nil, fmt.Errorf("dexosv1: 持仓 %s size: %w", w.Symbol, err)
 		}
