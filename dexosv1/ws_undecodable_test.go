@@ -2,6 +2,7 @@ package dexosv1
 
 import (
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -54,14 +55,13 @@ func TestStreamReadsBackTheEntryOfAFrameItCouldNotDecode(t *testing.T) {
 			for _, when := range []string{"live", "live, no later frame", "catching up", "catching up, later frame before it ends", "catching up, no later frame"} {
 				t.Run(name+"/"+reason+"/"+when, func(t *testing.T) {
 					t.Parallel()
-					h := newWSHarness(t, func(o *StreamOptions) { o.ReconnectMin, o.ReconnectMax = 400*time.Millisecond, 400*time.Millisecond })
-					fh := h.history(100)
+					h := newWSHarness(t, nil)
+					fh := h.history(102)
 					fh.add(k.path, k.row("101-0-0"), k.row("102-0-0"), k.row("103-0-0"), k.row("104-0-0"))
-					readable := func() { fh.set(func(fh *fakeHistory) { fh.complete = 104 }) }
-					catchingUp := strings.HasPrefix(when, "catching up")
-					if !catchingUp {
-						readable()
+					if strings.HasPrefix(when, "catching up") {
+						fh.set(func(fh *fakeHistory) { fh.complete = 100 })
 					}
+					readable := func() { fh.set(func(fh *fakeHistory) { fh.complete = 104 }) }
 					got := make(chan string, 16)
 					sub, err := k.subscribe(h, got)
 					if err != nil {
@@ -70,7 +70,7 @@ func TestStreamReadsBackTheEntryOfAFrameItCouldNotDecode(t *testing.T) {
 					h.run()
 					conn := h.fw.accept(t)
 					conn.ack(t, conn.subscribes(t, 1)[k.channel], testEpoch, 101)
-					if !catchingUp {
+					if strings.HasPrefix(when, "live") {
 						h.waitState(sub, StateLive)
 					}
 					conn.push(t, k.channel, k.frame("102-0-0"), 102, testEpoch, false)
@@ -78,35 +78,25 @@ func TestStreamReadsBackTheEntryOfAFrameItCouldNotDecode(t *testing.T) {
 					if e := h.waitState(sub, StateSyncing); e.Err == nil {
 						t.Fatal("the frame is dropped without a reason")
 					}
-					var all []string
 					next := func() { conn.push(t, k.channel, k.frame("104-0-0"), 104, testEpoch, false) }
+					want := []string{"101-0-0", "102-0-0", "103-0-0", "104-0-0"}
+					var all []string
 					switch when {
-					case "live":
+					case "live", "catching up, later frame before it ends":
 						next()
-					case "catching up":
-						readable()
-						all = append(all, recv(t, got))
-						next()
-					case "catching up, later frame before it ends":
-						next()
-						time.Sleep(20 * time.Millisecond)
-						readable()
-					default:
-						readable()
-						time.Sleep(100 * time.Millisecond)
+						time.Sleep(60 * time.Millisecond)
 						if sub.State() == StateLive {
 							t.Fatal("live although an entry is missing")
 						}
+						readable()
+					case "catching up":
+						readable()
+						all = ids(t, got, 3, func(id string) string { return id })
+						next()
+					default:
+						readable()
+						want = want[:3]
 					}
-					want, head := []string{"101-0-0", "102-0-0", "103-0-0"}, uint64(103)
-					if !strings.HasSuffix(when, "no later frame") {
-						want, head = append(want, "104-0-0"), 104
-						all = append(all, ids(t, got, len(want)-len(all), func(id string) string { return id })...)
-					}
-					if q := conn.next(t); q.Method != "unsubscribe" {
-						t.Fatalf("got %s, want a fresh subscription", q.Method)
-					}
-					conn.ack(t, conn.subscribes(t, 1)[k.channel], testEpoch, head)
 					all = append(all, ids(t, got, len(want)-len(all), func(id string) string { return id })...)
 					if !reflect.DeepEqual(all, want) {
 						t.Fatalf("got %v, want %v", all, want)
@@ -117,40 +107,125 @@ func TestStreamReadsBackTheEntryOfAFrameItCouldNotDecode(t *testing.T) {
 						t.Fatalf("got %s after the entry was read back", id)
 					}
 					quiet(t, got, 30*time.Millisecond)
+					conn.silent(t, 60*time.Millisecond)
+					if sub.State() != StateLive {
+						t.Fatalf("state %s", sub.State())
+					}
 				})
 			}
 		}
 	}
 }
 
-func TestStreamMatchedFillsStayOutOfSyncWhenASettleEndsAfterAnUndecodedFrame(t *testing.T) {
-	h := newWSHarness(t, func(o *StreamOptions) { o.ReconnectMin, o.ReconnectMax = 400*time.Millisecond, 400*time.Millisecond })
-	h.st.settleEvery = 1
-	fh := h.history(101)
-	fh.add("/v1/account/fills", fillRow("102-0-0"), fillRow("103-0-0"))
-	fills := make(chan Fill, 8)
-	sub, err := h.st.SubscribeMatchedFills(h.ref, HistoryCursor{After: cursorAt(100).String(), Epoch: testEpoch}, func(f Fill) { fills <- f })
+func goneFill(id string) map[string]any {
+	row := fillRow(id)
+	row["symbol"] = "GONE-USD"
+	return row
+}
+
+func subscribeFrom(t *testing.T, h *wsHarness, matched bool, after uint64) (*Subscription, *fakeConn, chan Fill) {
+	t.Helper()
+	fills := make(chan Fill, 16)
+	subscribe := h.st.SubscribeFills
+	if matched {
+		subscribe = h.st.SubscribeMatchedFills
+	}
+	sub, err := subscribe(h.ref, HistoryCursor{After: cursorAt(after).String(), Epoch: testEpoch}, func(f Fill) { fills <- f })
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.run()
-	conn := h.fw.accept(t)
+	return sub, h.fw.accept(t), fills
+}
+
+func TestStreamMatchedFillsKeepWhatArrivedAroundAnUndecodedFrame(t *testing.T) {
+	h := newWSHarness(t, nil)
+	fh := h.history(305)
+	fh.add("/v1/account/fills", fillRow("307-0-0"), fillRow("310-0-0"), fillRow("311-0-0"))
+	sub, conn, fills := subscribeFrom(t, h, true, 300)
+	conn.ack(t, conn.subscribes(t, 1)["fills"], testEpoch, 306)
+	conn.push(t, "fills", private(fillRow("310-0-0")), 310, testEpoch, false)
+	conn.push(t, "fills", private(goneFill("311-0-0")), 311, testEpoch, false)
+	conn.push(t, "fills", private(fillRow("307-0-0")), 307, testEpoch, false)
+	h.waitState(sub, StateSyncing)
+	fh.set(func(fh *fakeHistory) { fh.complete = 310 })
+	time.Sleep(150 * time.Millisecond)
+	if sub.State() == StateLive {
+		t.Fatal("live before the undecoded fill can be read back")
+	}
+	fh.set(func(fh *fakeHistory) { fh.complete = 311 })
+	conn.push(t, "fills", private(fillRow("312-0-0")), 312, testEpoch, false)
+	got := ids(t, fills, 4, fillID)
+	sort.Strings(got)
+	if want := []string{"307-0-0", "310-0-0", "311-0-0", "312-0-0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	h.waitState(sub, StateLive)
+	quiet(t, fills, 50*time.Millisecond)
+	conn.silent(t, 60*time.Millisecond)
+}
+
+func TestStreamMatchedFillsStayOutOfSyncWhenASettleEndsAfterAnUndecodedFrame(t *testing.T) {
+	h := newWSHarness(t, nil)
+	h.st.settleEvery = 1
+	fh := h.history(101)
+	fh.add("/v1/account/fills", fillRow("102-0-0"), fillRow("103-0-0"))
+	sub, conn, fills := subscribeFrom(t, h, true, 100)
 	conn.ack(t, conn.subscribes(t, 1)["fills"], testEpoch, 101)
 	h.waitState(sub, StateLive)
 	conn.push(t, "fills", private(fillRow("102-0-0")), 102, testEpoch, false)
 	recv(t, fills)
-	gone := private(fillRow("103-0-0"))
-	gone["symbol"] = "GONE-USD"
-	conn.push(t, "fills", gone, 103, testEpoch, false)
+	conn.push(t, "fills", private(goneFill("103-0-0")), 103, testEpoch, false)
 	h.waitState(sub, StateSyncing)
-	fh.set(func(fh *fakeHistory) { fh.complete = 103 })
+	fh.set(func(fh *fakeHistory) { fh.complete = 102 })
 	time.Sleep(150 * time.Millisecond)
 	if sub.State() == StateLive {
 		t.Fatal("live although a fill is missing")
 	}
-	conn.next(t)
-	conn.ack(t, conn.subscribes(t, 1)["fills"], testEpoch, 103)
+	fh.set(func(fh *fakeHistory) { fh.complete = 103 })
 	if f := recv(t, fills); f.ID != "103-0-0" {
+		t.Fatalf("got %s", f.ID)
+	}
+	h.waitState(sub, StateLive)
+}
+
+func TestStreamIgnoresAnUndecodableFrameOfTheReplacedSubscription(t *testing.T) {
+	for reason, broken := range map[string]map[string]any{
+		"a market outside the catalog": private(goneFill("101-0-0")),
+		"a field of another type":      {"address": testAddr, "subaccount": 0, "price": 7},
+	} {
+		t.Run(reason, func(t *testing.T) {
+			h := newWSHarness(t, nil)
+			fh := h.history(101)
+			fh.add("/v1/account/fills", fillRow("101-0-0"))
+			sub, conn, fills := subscribeFrom(t, h, false, 100)
+			q := conn.subscribes(t, 1)["fills"]
+			conn.push(t, "fills", broken, 101, testEpoch, false)
+			conn.ack(t, q, testEpoch, 101)
+			if f := recv(t, fills); f.ID != "101-0-0" {
+				t.Fatalf("got %s", f.ID)
+			}
+			h.waitState(sub, StateLive)
+			if got := h.trail(sub); !reflect.DeepEqual(got, []State{StateLive}) {
+				t.Fatalf("states %v", got)
+			}
+			conn.silent(t, 60*time.Millisecond)
+		})
+	}
+}
+
+func TestStreamReconnectsWhenAnUndecodedHistoryFrameHasNoSeq(t *testing.T) {
+	h := newWSHarness(t, nil)
+	fh := h.history(102)
+	fh.add("/v1/account/fills", fillRow("102-0-0"))
+	sub, conn, fills := subscribeFrom(t, h, false, 101)
+	conn.ack(t, conn.subscribes(t, 1)["fills"], testEpoch, 101)
+	h.waitState(sub, StateLive)
+	conn.send(t, map[string]any{"channel": "fills", "data": private(goneFill("102-0-0")), "epoch": testEpoch})
+	conn.gone(t)
+	conn = h.fw.accept(t)
+	conn.ack(t, conn.subscribes(t, 1)["fills"], testEpoch, 102)
+	if f := recv(t, fills); f.ID != "102-0-0" {
 		t.Fatalf("got %s", f.ID)
 	}
 	h.waitState(sub, StateLive)
@@ -159,24 +234,13 @@ func TestStreamMatchedFillsStayOutOfSyncWhenASettleEndsAfterAnUndecodedFrame(t *
 func TestStreamStaysOutOfSyncWhileTheUndecodedEntryCannotBeReadBack(t *testing.T) {
 	h := newWSHarness(t, nil)
 	fh := h.history(103)
-	gone := fillRow("102-0-0")
-	gone["symbol"] = "GONE-USD"
-	fh.add("/v1/account/fills", fillRow("101-0-0"), gone, fillRow("103-0-0"))
-	fills := make(chan Fill, 8)
-	sub, err := h.st.SubscribeFills(h.ref, HistoryCursor{After: cursorAt(100).String(), Epoch: testEpoch}, func(f Fill) { fills <- f })
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.run()
-	conn := h.fw.accept(t)
+	fh.add("/v1/account/fills", fillRow("101-0-0"), goneFill("102-0-0"), fillRow("103-0-0"))
+	sub, conn, fills := subscribeFrom(t, h, false, 100)
 	conn.ack(t, conn.subscribes(t, 1)["fills"], testEpoch, 101)
 	recv(t, fills)
 	h.waitState(sub, StateLive)
-	conn.push(t, "fills", private(gone), 102, testEpoch, false)
-	h.waitState(sub, StateSyncing)
+	conn.push(t, "fills", private(goneFill("102-0-0")), 102, testEpoch, false)
 	conn.push(t, "fills", private(fillRow("103-0-0")), 103, testEpoch, false)
-	conn.next(t)
-	conn.ack(t, conn.subscribes(t, 1)["fills"], testEpoch, 103)
 	for range 3 {
 		if e := h.waitState(sub, StateSyncing); e.Err == nil {
 			t.Fatal("out of sync without a reason")

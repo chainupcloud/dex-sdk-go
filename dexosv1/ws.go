@@ -726,6 +726,9 @@ func (st *Stream) handle(raw []byte) error {
 		return nil
 	}
 	switch {
+	case sub.hist != nil && !sub.acked:
+		// 确认之前的帧来自同一连接上的上一次订阅,位置都不超过新确认帧的起点,由确认后的补拉覆盖
+		return nil
 	case bodyErr != nil:
 		err = fmt.Errorf("dexosv1: %s 帧解析失败: %w", f.Channel, bodyErr)
 	case sub.hist != nil:
@@ -740,8 +743,9 @@ func (st *Stream) handle(raw []byte) error {
 			return st.resubscribe(sub)
 		}
 		if sub.hist != nil {
-			sub.hist.streaming, sub.hist.buf, sub.hist.undecoded = false, nil, true
+			return st.histUndecoded(sub, &f, err)
 		}
+		// 帧解不开(价量不在刻度上、字段缺失):只这个订阅置 Syncing 报出原因,稍后重订
 		st.setState(sub, StateSyncing, err)
 		st.retryLater(sub, func() error { return st.resubscribe(sub) })
 		return nil
@@ -921,7 +925,7 @@ func (st *Stream) onLagged(f *wsFrame) error {
 		}
 		switch {
 		case sub.hist != nil:
-			st.histLagged(sub, lag, upper)
+			st.histCatchUp(sub, lag, upper)
 		case sub.channel == "trades":
 			// render 只是流水帧渲染不出来,事件没丢,公共成交照常推完了
 			if d.Reason != "render" {
