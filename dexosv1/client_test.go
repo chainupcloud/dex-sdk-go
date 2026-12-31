@@ -1024,6 +1024,38 @@ func TestPositionsSignedSize(t *testing.T) {
 	}
 }
 
+// 逐仓仓位带自己的权益与强平价;全仓给 null,老节点不给字段,都读成 nil。
+func TestPositionsIsolatedEquityAndLiquidationPrice(t *testing.T) {
+	f, c := newFake(t)
+	cat := catalog(t, f, c)
+	row := func(symbol, mark, extra string) string {
+		return `{"symbol":"` + symbol + `","side":"short","size":"-0.5","entryPrice":"2509.3","markPrice":"` + mark + `",` +
+			`"notional":"1250.95","unrealizedPnl":"3.7","fundingIndex":"0"` + extra + `}`
+	}
+	read := func(rows string) []Position {
+		t.Helper()
+		f.routes["/v1/account/positions"] = func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"address":"` + testAddr + `","subaccount":0,"positions":[` + rows + `]}`))
+		}
+		ps, err := c.Positions(context.Background(), cat, AccountRef{Address: mustAddr(t, testAddr)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ps
+	}
+	ps := read(row("ETH-USD", "2501.9", `,"isolatedEquity":"625.4","liquidationPrice":"3410.2"`) + "," +
+		row("BTC-USD", "82680", `,"isolatedEquity":null,"liquidationPrice":null`))
+	if len(ps) != 2 || ps[0].IsolatedEquity == nil || *ps[0].IsolatedEquity != "625.4" || ps[0].LiquidationPrice == nil || *ps[0].LiquidationPrice != "3410.2" {
+		t.Fatalf("逐仓仓位的权益与强平价不对: %+v", ps)
+	}
+	if ps[1].IsolatedEquity != nil || ps[1].LiquidationPrice != nil {
+		t.Fatalf("全仓仓位应是 nil: %+v", ps[1])
+	}
+	if old := read(row("ETH-USD", "2501.9", "")); old[0].IsolatedEquity != nil || old[0].LiquidationPrice != nil {
+		t.Fatalf("老节点不给字段应是 nil: %+v", old[0])
+	}
+}
+
 // 响应里出现目录外的符号:不猜精度,报错。
 func TestUnknownSymbolInAccountResponse(t *testing.T) {
 	f, c := newFake(t)
