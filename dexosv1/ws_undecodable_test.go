@@ -254,3 +254,33 @@ func TestStreamStaysOutOfSyncWhileTheUndecodedEntryCannotBeReadBack(t *testing.T
 		t.Fatalf("the cursor moved past the missing entry: %s", c.After)
 	}
 }
+
+func TestStreamReconnectsWhenALedgerFrameContradictsItsSeq(t *testing.T) {
+	for reason, entries := range map[string][]map[string]any{
+		"entry of a later command": {ledgerRow("104-0-0")},
+		"two commands":             {ledgerRow("103-0-0"), ledgerRow("104-0-0")},
+	} {
+		t.Run(reason, func(t *testing.T) {
+			h := newWSHarness(t, nil)
+			fh := h.history(104)
+			fh.add("/v1/account/ledger", ledgerRow("103-0-0"), ledgerRow("104-0-0"))
+			got := make(chan string, 8)
+			sub, err := h.st.SubscribeLedgerFrames(h.ref, HistoryCursor{After: cursorAt(102).String(), Epoch: testEpoch}, func(f LedgerFrame) { got <- frameIDs(f) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.run()
+			conn := h.fw.accept(t)
+			conn.ack(t, conn.subscribes(t, 1)["ledger"], testEpoch, 102)
+			h.waitState(sub, StateLive)
+			conn.push(t, "ledger", ledgerFrame(entries...), 103, testEpoch, false)
+			conn.gone(t)
+			conn = h.fw.accept(t)
+			conn.ack(t, conn.subscribes(t, 1)["ledger"], testEpoch, 104)
+			if ids, want := ids(t, got, 2, func(id string) string { return id }), []string{"103-0:103-0-0", "104-0:104-0-0"}; !reflect.DeepEqual(ids, want) {
+				t.Fatalf("got %v, want %v", ids, want)
+			}
+			h.waitState(sub, StateLive)
+		})
+	}
+}

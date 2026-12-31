@@ -334,10 +334,10 @@ func (st *Stream) SubscribeLedgerFrames(ref AccountRef, from HistoryCursor, fn f
 			return nil, err
 		}
 		if len(frames) != 1 {
-			return nil, fmt.Errorf("dexosv1: ledger 帧跨了不止一条命令(%s 与 %s)", entries[0].ID, frames[1].Entries[0].ID)
+			return nil, fmt.Errorf("%w: ledger 帧跨了不止一条命令(%s 与 %s)", errFrameSeq, entries[0].ID, frames[1].Entries[0].ID)
 		}
 		if f.Seq != nil && *f.Seq != frames[0].Seq {
-			return nil, fmt.Errorf("dexosv1: ledger 帧的 seq %d 与条目 %s 不符", *f.Seq, entries[0].ID)
+			return nil, fmt.Errorf("%w: ledger 帧的 seq %d 与条目 %s 不符", errFrameSeq, *f.Seq, entries[0].ID)
 		}
 		return items(frames), nil
 	}
@@ -391,9 +391,14 @@ func (st *Stream) histFrame(sub *Subscription, f *wsFrame) error {
 	return nil
 }
 
+var errFrameSeq = errors.New("dexosv1: 帧的 seq 不可信")
+
 func (st *Stream) histUndecoded(sub *Subscription, f *wsFrame, cause error) error {
 	if f.Seq == nil {
 		return fmt.Errorf("dexosv1: %s 帧解不开且没有 seq: %w", f.Channel, cause)
+	}
+	if errors.Is(cause, errFrameSeq) {
+		return cause
 	}
 	st.histCatchUp(sub, cause, cursorAt(*f.Seq))
 	return nil
