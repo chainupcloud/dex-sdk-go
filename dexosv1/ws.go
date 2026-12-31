@@ -739,7 +739,9 @@ func (st *Stream) handle(raw []byte) error {
 			st.setState(sub, StateSyncing, rs.err)
 			return st.resubscribe(sub)
 		}
-		// 帧解不开(价量不在刻度上、字段缺失):只这个订阅置 Syncing 报出原因,稍后重订
+		if sub.hist != nil {
+			sub.hist.streaming, sub.hist.buf, sub.hist.undecoded = false, nil, true
+		}
 		st.setState(sub, StateSyncing, err)
 		st.retryLater(sub, func() error { return st.resubscribe(sub) })
 		return nil

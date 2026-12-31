@@ -90,7 +90,8 @@ type histSync struct {
 	buf        []histItem // 还没接上时收到的 WS 帧
 	lagging    bool       // 补拉到 lagTo 才接得上:订阅确认后是确认帧的起点,lagged 之后是它的上界
 	lagTo      cpos       //
-	running    bool       // 有一轮补拉在后台跑
+	undecoded  bool
+	running    bool // 有一轮补拉在后台跑
 
 	fetch  func(ctx context.Context, after, epoch, upper string) ([]histItem, error)
 	decode func(f *wsFrame) ([]histItem, error)
@@ -127,7 +128,7 @@ func (st *Stream) histEmit(sub *Subscription, it histItem) {
 
 // reset 在当前连接上(重)订阅:WS 帧要重新接上。缓存的旧帧丢掉,由新确认帧之后的补拉覆盖。
 func (h *histSync) reset() {
-	h.streaming, h.buf, h.lagging = false, nil, false
+	h.streaming, h.buf, h.lagging, h.undecoded = false, nil, false, false
 }
 
 const matchedSettleEvery = 1024
@@ -381,9 +382,11 @@ func (st *Stream) histFrame(sub *Subscription, f *wsFrame) error {
 	}
 	items, err := h.decode(f)
 	if err != nil {
-		// 这一帧交付不了:之后的帧不能再直接交付,要等补拉越过它
-		h.streaming = false
 		return err
+	}
+	if h.undecoded && len(items) > 0 {
+		h.undecoded = false
+		h.catchUpTo(items[0].pos)
 	}
 	if h.streaming {
 		for _, it := range items {
@@ -397,13 +400,16 @@ func (st *Stream) histFrame(sub *Subscription, f *wsFrame) error {
 	return nil
 }
 
-// histLagged 服务端丢帧:补拉到它给的上界,之后的 WS 帧都在上界之后,接得上。
-func (st *Stream) histLagged(sub *Subscription, lag *LaggedError, upper cpos) {
-	h := sub.hist
+func (h *histSync) catchUpTo(upper cpos) {
 	h.streaming = false
 	if !h.lagging || h.lagTo.less(upper) {
 		h.lagging, h.lagTo = true, upper
 	}
+}
+
+// histLagged 服务端丢帧:补拉到它给的上界,之后的 WS 帧都在上界之后,接得上。
+func (st *Stream) histLagged(sub *Subscription, lag *LaggedError, upper cpos) {
+	sub.hist.catchUpTo(upper)
 	st.setState(sub, StateSyncing, lag)
 	st.histKick(sub)
 }
@@ -498,7 +504,7 @@ func (st *Stream) histDone(sub *Subscription, upper cpos, items []histItem, err 
 		h.queued = upper.String()
 	}
 	if h.lagging && !h.covered.less(h.lagTo) {
-		h.lagging, h.streaming = false, true
+		h.lagging, h.streaming = false, !h.undecoded
 	}
 	// 还在补向 lagTo 时不能凭缓存的第一帧放行:lagTo 之内服务端不再推,缓存里第一帧之后可能就是缺口
 	if !h.lagging && len(h.buf) > 0 && !h.covered.less(h.buf[0].pos) {
