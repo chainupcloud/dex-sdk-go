@@ -334,10 +334,10 @@ func (st *Stream) SubscribeLedgerFrames(ref AccountRef, from HistoryCursor, fn f
 			return nil, err
 		}
 		if len(frames) != 1 {
-			return nil, fmt.Errorf("dexosv1: ledger 帧跨了不止一条命令(%s 与 %s)", entries[0].ID, frames[1].Entries[0].ID)
+			return nil, fmt.Errorf("%w: ledger 帧跨了不止一条命令(%s 与 %s)", errFrameSeq, entries[0].ID, frames[1].Entries[0].ID)
 		}
 		if f.Seq != nil && *f.Seq != frames[0].Seq {
-			return nil, fmt.Errorf("dexosv1: ledger 帧的 seq %d 与条目 %s 不符", *f.Seq, entries[0].ID)
+			return nil, fmt.Errorf("%w: ledger 帧的 seq %d 与条目 %s 不符", errFrameSeq, *f.Seq, entries[0].ID)
 		}
 		return items(frames), nil
 	}
@@ -375,14 +375,8 @@ func (st *Stream) histStart(sub *Subscription, seq uint64) {
 // histFrame 一帧 WS 流水:接上了就直接交付(去重);没接上先缓存,补拉覆盖到它再交付。
 func (st *Stream) histFrame(sub *Subscription, f *wsFrame) error {
 	h := sub.hist
-	if !sub.acked {
-		// 确认之前的帧来自同一连接上的上一次订阅,位置都不超过新确认帧的起点,由确认后的补拉覆盖
-		return nil
-	}
 	items, err := h.decode(f)
 	if err != nil {
-		// 这一帧交付不了:之后的帧不能再直接交付,要等补拉越过它
-		h.streaming = false
 		return err
 	}
 	if h.streaming {
@@ -397,14 +391,26 @@ func (st *Stream) histFrame(sub *Subscription, f *wsFrame) error {
 	return nil
 }
 
-// histLagged 服务端丢帧:补拉到它给的上界,之后的 WS 帧都在上界之后,接得上。
-func (st *Stream) histLagged(sub *Subscription, lag *LaggedError, upper cpos) {
+var errFrameSeq = errors.New("dexosv1: 帧的 seq 不可信")
+
+func (st *Stream) histUndecoded(sub *Subscription, f *wsFrame, cause error) error {
+	if f.Seq == nil {
+		return fmt.Errorf("dexosv1: %s 帧解不开且没有 seq: %w", f.Channel, cause)
+	}
+	if errors.Is(cause, errFrameSeq) {
+		return cause
+	}
+	st.histCatchUp(sub, cause, cursorAt(*f.Seq))
+	return nil
+}
+
+func (st *Stream) histCatchUp(sub *Subscription, cause error, upper cpos) {
 	h := sub.hist
 	h.streaming = false
 	if !h.lagging || h.lagTo.less(upper) {
 		h.lagging, h.lagTo = true, upper
 	}
-	st.setState(sub, StateSyncing, lag)
+	st.setState(sub, StateSyncing, cause)
 	st.histKick(sub)
 }
 
